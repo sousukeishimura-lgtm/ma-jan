@@ -1,0 +1,1142 @@
+import type { ScoreResult } from './scoring';
+
+// ============================================================================
+// 1. Tile Definitions, Constants & Pure Helpers
+// ============================================================================
+
+export interface Tile {
+  uid: number;
+  id: number; // 0-8: 1m-9m, 9-17: 1p-9p, 18-26: 1s-9s, 27-30: ESWN, 31-33: White/Green/Red
+  isRed: boolean;
+}
+
+export const NEXT_TILE: readonly number[] = [
+  1, 2, 3, 4, 5, 6, 7, 8, 0,
+  10, 11, 12, 13, 14, 15, 16, 17, 9,
+  19, 20, 21, 22, 23, 24, 25, 26, 18,
+  28, 29, 30, 27,
+  32, 33, 31,
+];
+
+export const YAOCHU_IDS: readonly number[] = [
+  0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33,
+];
+
+export const DRAGON_IDS: readonly number[] = [31, 32, 33];
+
+const RED_FIVE_IDS: Record<number, boolean> = { 4: true, 13: true, 22: true };
+
+export const WIND_LABELS: readonly string[] = ['東', '南', '西', '北'];
+export const HONOR_LABELS: readonly string[] = ['東', '南', '西', '北', '白', '發', '中'];
+export const KANJI_NUMS: readonly string[] = ['一', '二', '三', '四', '五', '六', '七', '八', '九'];
+const SUIT_CHARS: readonly string[] = ['m', 'p', 's', 'z'];
+
+export function createMulberry32(seed: number): () => number {
+  let a = (seed >>> 0) || 1;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function createFullDeck(useRedFives = true): Tile[] {
+  const deck: Tile[] = [];
+  let uid = 0;
+  for (let id = 0; id < 34; id++) {
+    for (let copy = 0; copy < 4; copy++) {
+      const isRed = useRedFives && !!RED_FIVE_IDS[id] && copy === 0;
+      deck.push({ uid: uid++, id, isRed });
+    }
+  }
+  return deck;
+}
+
+export function shuffleDeck(deck: Tile[], rng: () => number = Math.random): Tile[] {
+  const arr = deck.slice();
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+export function getSuit(id: number): number {
+  if (id < 9) return 0;
+  if (id < 18) return 1;
+  if (id < 27) return 2;
+  return 3;
+}
+
+export function getNumber(id: number): number {
+  if (id >= 27) return 0;
+  return (id % 9) + 1;
+}
+
+export function isNumberTile(id: number): boolean {
+  return id >= 0 && id < 27;
+}
+
+export function isHonor(id: number): boolean {
+  return id >= 27 && id <= 33;
+}
+
+export function isTerminal(id: number): boolean {
+  return id < 27 && (id % 9 === 0 || id % 9 === 8);
+}
+
+export function isTerminalOrHonor(id: number): boolean {
+  return id >= 27 || id % 9 === 0 || id % 9 === 8;
+}
+
+export function isSimple(id: number): boolean {
+  return id < 27 && id % 9 >= 1 && id % 9 <= 7;
+}
+
+export function isGreenTile(id: number): boolean {
+  return id === 19 || id === 20 || id === 21 || id === 23 || id === 25 || id === 32;
+}
+
+export function isTileDora(tile: Tile, doraIndicators: Tile[]): boolean {
+  if (tile.isRed) return true;
+  for (let i = 0; i < doraIndicators.length; i++) {
+    if (NEXT_TILE[doraIndicators[i].id] === tile.id) return true;
+  }
+  return false;
+}
+
+export function compareTiles(a: Tile, b: Tile): number {
+  if (a.id !== b.id) return a.id - b.id;
+  if (a.isRed !== b.isRed) return a.isRed ? -1 : 1;
+  return a.uid - b.uid;
+}
+
+export function sortTiles(tiles: Tile[]): Tile[] {
+  return tiles.slice().sort(compareTiles);
+}
+
+export function toCounts(tiles: Array<Tile | number>): Int8Array {
+  const counts = new Int8Array(34);
+  for (let i = 0; i < tiles.length; i++) {
+    const t = tiles[i];
+    const id = typeof t === 'number' ? t : t.id;
+    counts[id]++;
+  }
+  return counts;
+}
+
+export function idToCode(id: number): string {
+  if (id < 27) {
+    return String((id % 9) + 1) + SUIT_CHARS[Math.floor(id / 9)];
+  }
+  return String(id - 26) + 'z';
+}
+
+export function tileToCode(tile: Tile): string {
+  if (tile.isRed) {
+    return '0' + SUIT_CHARS[Math.floor(tile.id / 9)];
+  }
+  return idToCode(tile.id);
+}
+
+export function idToLabel(id: number): string {
+  if (id < 9) return KANJI_NUMS[id] + '萬';
+  if (id < 18) return String((id % 9) + 1) + '筒';
+  if (id < 27) return String((id % 9) + 1) + '索';
+  return HONOR_LABELS[id - 27];
+}
+
+export function tileToLabel(tile: Tile): string {
+  return (tile.isRed ? '赤' : '') + idToLabel(tile.id);
+}
+
+export function parseTiles(str: string): Tile[] {
+  const tiles: Tile[] = [];
+  let buf: string[] = [];
+  let uid = 1000;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch >= '0' && ch <= '9') {
+      buf.push(ch);
+    } else if (ch === 'm' || ch === 'p' || ch === 's' || ch === 'z') {
+      const base = ch === 'm' ? 0 : ch === 'p' ? 9 : ch === 's' ? 18 : 27;
+      for (let j = 0; j < buf.length; j++) {
+        const d = buf[j];
+        if (d === '0' && ch !== 'z') {
+          tiles.push({ uid: uid++, id: base + 4, isRed: true });
+        } else {
+          const n = parseInt(d, 10);
+          tiles.push({ uid: uid++, id: base + (n - 1), isRed: false });
+        }
+      }
+      buf = [];
+    }
+  }
+  return tiles;
+}
+
+// ============================================================================
+// 2. Deterministic 136-Slot Wall Mapping
+// ============================================================================
+
+export interface WallSlot {
+  side: number; // 0..3
+  stackIdx: number; // 0..16
+  tier: number; // 1 = upper, 0 = lower
+}
+
+export function mapWallIndexToSlot(dealerSeat: number, globalIdx: number): WallSlot {
+  const breakOffset = ((dealerSeat * 34) + 8) % 136;
+  const slot = (breakOffset + globalIdx) % 136;
+  const side = Math.floor(slot / 34);
+  const inSide = slot % 34;
+  const stackIdx = Math.floor(inSide / 2);
+  const tier = inSide % 2 === 0 ? 1 : 0;
+  return { side, stackIdx, tier };
+}
+
+// ============================================================================
+// 3. Game State & Pure Accessors
+// ============================================================================
+
+export type GameMode = 'tonpuu' | 'hanchan';
+
+export interface GameRules {
+  mode: GameMode;
+  initialScore: number;
+  redFives: boolean;
+  kuitan: boolean;
+  atozuke: boolean;
+  kiriageMangan: boolean;
+  doubleWindPairFu: number;
+  tobi: boolean;
+  agariYame: boolean;
+  tenpaiYame: boolean;
+}
+
+export type MeldType = 'chi' | 'pon' | 'ankan' | 'minkan' | 'kakan';
+
+export interface Meld {
+  type: MeldType;
+  tiles: Tile[];
+  calledTile: Tile | null;
+  from: number;
+}
+
+export interface DiscardRecord {
+  tile: Tile;
+  isTsumogiri: boolean;
+  isRiichiDeclare: boolean;
+  calledBy: number | null;
+}
+
+export interface Player {
+  seat: number;
+  name: string;
+  isHuman: boolean;
+  score: number;
+  hand: Tile[];
+  drawnTile: Tile | null;
+  melds: Meld[];
+  discards: DiscardRecord[];
+  isRiichi: boolean;
+  ippatsu: boolean;
+  isDoubleRiichi: boolean;
+  isTempFuriten: boolean;
+  isRiichiFuriten: boolean;
+  riichiDiscardsSnapshot: number;
+  firstTurnUninterrupted: boolean;
+  riichiSidewaysPending: boolean;
+}
+
+export interface LastDiscardInfo {
+  seat: number;
+  tile: Tile;
+  index?: number;
+  isRiichiDeclare: boolean;
+  isSideways?: boolean;
+  isKakan: boolean;
+}
+
+export interface DiscardSequenceEntry {
+  seat: number;
+  tileId: number;
+  roundDiscardIdx: number;
+}
+
+export type RoundPhase =
+  | 'IDLE'
+  | 'TURN_START'
+  | 'DRAW'
+  | 'RINSHAN_DRAW'
+  | 'SELF_ACTION_WAIT'
+  | 'CHANKAN_CHECK'
+  | 'DISCARD_CLAIM_CHECK'
+  | 'ROUND_END_CHECK';
+
+export interface RoundWinner {
+  seat: number;
+  name: string;
+  hand: Tile[];
+  melds: Meld[];
+  winTile: Tile | null;
+  score: ScoreResult;
+}
+
+export type RoundResult =
+  | {
+      type: 'win';
+      winType: 'tsumo' | 'ron' | 'chankan';
+      winners: RoundWinner[];
+      loserSeat: number;
+      dealerKept: boolean;
+    }
+  | {
+      type: 'draw';
+      reason: string;
+      tenpaiSeats: number[];
+      notenSeats: number[];
+      waitsBySeat: Record<number, number[]>;
+      deltas: number[];
+      dealerKept: boolean;
+    };
+
+export interface GameState {
+  seed: number;
+  rng: () => number;
+  rules: GameRules;
+  initialDealer: number;
+  roundWind: number; // 0: 東, 1: 南
+  roundNumber: number; // 0..3
+  dealer: number;
+  honba: number;
+  riichiSticks: number;
+  players: Player[];
+  wall: Tile[];
+  deadWall: Tile[];
+  drawCursor: number;
+  drawLimit: number;
+  kanCount: number;
+  turn: number;
+  phase: RoundPhase;
+  isFromCall: boolean;
+  isRinshan: boolean;
+  canSelfKan: boolean;
+  anyCallOccurred: boolean;
+  lastDiscard: LastDiscardInfo | null;
+  discardSequence: DiscardSequenceEntry[];
+  roundOver: boolean;
+  gameOver: boolean;
+  lastRoundResult: RoundResult | null;
+  roundCount: number;
+  aiLevel: number;
+}
+
+export interface CreateGameOptions {
+  rules?: Partial<GameRules>;
+  seed?: number;
+  humanSeat?: number;
+  names?: string[];
+  allCpu?: boolean;
+  aiLevel?: number;
+}
+
+export const DEFAULT_RULES: GameRules = {
+  mode: 'hanchan',
+  initialScore: 25000,
+  redFives: true,
+  kuitan: true,
+  atozuke: true,
+  kiriageMangan: true,
+  doubleWindPairFu: 4,
+  tobi: true,
+  agariYame: true,
+  tenpaiYame: true,
+};
+
+export function createPlayer(
+  seat: number,
+  name: string,
+  isHuman: boolean,
+  initialScore: number,
+): Player {
+  return {
+    seat,
+    name,
+    isHuman,
+    score: initialScore,
+    hand: [],
+    drawnTile: null,
+    melds: [],
+    discards: [],
+    isRiichi: false,
+    ippatsu: false,
+    isDoubleRiichi: false,
+    isTempFuriten: false,
+    isRiichiFuriten: false,
+    riichiDiscardsSnapshot: -1,
+    firstTurnUninterrupted: true,
+    riichiSidewaysPending: false,
+  };
+}
+
+export function createGameState(options: CreateGameOptions = {}): GameState {
+  const rules: GameRules = { ...DEFAULT_RULES, ...(options.rules || {}) };
+  const seed =
+    typeof options.seed === 'number'
+      ? options.seed >>> 0
+      : ((Date.now() ^ 0x9e3779b9) >>> 0);
+  const rng = createMulberry32(seed);
+  const humanSeat = typeof options.humanSeat === 'number' ? options.humanSeat : 0;
+  const names = options.names || ['あなた', 'CPU 南', 'CPU 西', 'CPU 北'];
+  const allCpu = !!options.allCpu;
+
+  const players: Player[] = [];
+  for (let i = 0; i < 4; i++) {
+    players.push(createPlayer(i, names[i], !allCpu && i === humanSeat, rules.initialScore));
+  }
+
+  return {
+    seed,
+    rng,
+    rules,
+    initialDealer: 0,
+    roundWind: 0,
+    roundNumber: 0,
+    dealer: 0,
+    honba: 0,
+    riichiSticks: 0,
+    players,
+    wall: [],
+    deadWall: [],
+    drawCursor: 0,
+    drawLimit: 122,
+    kanCount: 0,
+    turn: 0,
+    phase: 'IDLE',
+    isFromCall: false,
+    isRinshan: false,
+    canSelfKan: true,
+    anyCallOccurred: false,
+    lastDiscard: null,
+    discardSequence: [],
+    roundOver: false,
+    gameOver: false,
+    lastRoundResult: null,
+    roundCount: 0,
+    aiLevel: typeof options.aiLevel === 'number' ? options.aiLevel : 3,
+  };
+}
+
+export function startNewRound(state: GameState): GameState {
+  const deck = shuffleDeck(createFullDeck(state.rules.redFives), state.rng);
+  state.wall = deck.slice(0, 122);
+  state.deadWall = deck.slice(122, 136);
+  state.drawCursor = 0;
+  state.drawLimit = 122;
+  state.kanCount = 0;
+  state.turn = state.dealer;
+  state.phase = 'TURN_START';
+  state.isFromCall = false;
+  state.isRinshan = false;
+  state.canSelfKan = true;
+  state.anyCallOccurred = false;
+  state.lastDiscard = null;
+  state.discardSequence = [];
+  state.roundOver = false;
+  state.lastRoundResult = null;
+  state.roundCount++;
+
+  for (let s = 0; s < 4; s++) {
+    const p = state.players[s];
+    p.hand = [];
+    p.drawnTile = null;
+    p.melds = [];
+    p.discards = [];
+    p.isRiichi = false;
+    p.ippatsu = false;
+    p.isDoubleRiichi = false;
+    p.isTempFuriten = false;
+    p.isRiichiFuriten = false;
+    p.riichiDiscardsSnapshot = -1;
+    p.firstTurnUninterrupted = true;
+    p.riichiSidewaysPending = false;
+  }
+
+  for (let s2 = 0; s2 < 4; s2++) {
+    const seat = (state.dealer + s2) % 4;
+    const dealt: Tile[] = [];
+    for (let n = 0; n < 13; n++) {
+      dealt.push(state.wall[state.drawCursor++]);
+    }
+    state.players[seat].hand = sortTiles(dealt);
+  }
+
+  return state;
+}
+
+export function getRemainingDraws(state: GameState): number {
+  return state.drawLimit - state.drawCursor;
+}
+
+export function getDoraIndicators(state: GameState): Tile[] {
+  return state.deadWall.slice(4, 4 + 1 + state.kanCount);
+}
+
+export function getUraDoraIndicators(state: GameState): Tile[] {
+  return state.deadWall.slice(9, 9 + 1 + state.kanCount);
+}
+
+export function getSeatWind(state: GameState, seat: number): number {
+  return (seat - state.dealer + 4) % 4;
+}
+
+export function getSeatWindTileId(state: GameState, seat: number): number {
+  return 27 + getSeatWind(state, seat);
+}
+
+export function getRoundWindTileId(state: GameState): number {
+  return 27 + state.roundWind;
+}
+
+export function getRoundLabel(state: GameState): string {
+  const wind = WIND_LABELS[state.roundWind] || '東';
+  return `${wind}${state.roundNumber + 1}局`;
+}
+
+export function getTotalPoints(state: GameState): number {
+  let sum = state.riichiSticks * 1000;
+  for (let i = 0; i < 4; i++) {
+    sum += state.players[i].score;
+  }
+  return sum;
+}
+
+export interface RankingEntry {
+  seat: number;
+  name: string;
+  isHuman: boolean;
+  score: number;
+  orderFromInitial: number;
+}
+
+export function getRankings(state: GameState): RankingEntry[] {
+  const list: RankingEntry[] = state.players.map((p) => ({
+    seat: p.seat,
+    name: p.name,
+    isHuman: p.isHuman,
+    score: p.score,
+    orderFromInitial: (p.seat - state.initialDealer + 4) % 4,
+  }));
+  list.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return a.orderFromInitial - b.orderFromInitial;
+  });
+  return list;
+}
+
+export function isMenzen(player: Player): boolean {
+  for (let i = 0; i < player.melds.length; i++) {
+    if (player.melds[i].type !== 'ankan') return false;
+  }
+  return true;
+}
+
+export function splitPlayerHand(player: Player): {
+  standing: Tile[];
+  drawn: Tile | null;
+  ordered: Tile[];
+} {
+  const drawnUid = player.drawnTile ? player.drawnTile.uid : -1;
+  const standing: Tile[] = [];
+  let drawn: Tile | null = null;
+  for (let i = 0; i < player.hand.length; i++) {
+    const t = player.hand[i];
+    if (t.uid === drawnUid && !drawn) {
+      drawn = t;
+    } else {
+      standing.push(t);
+    }
+  }
+  return {
+    standing,
+    drawn,
+    ordered: drawn ? [...standing, drawn] : standing,
+  };
+}
+
+// ============================================================================
+// 4. Hand Evaluation: Shanten, Decompositions, Waits, Furiten & Ukeire
+// ============================================================================
+
+export interface DecompBlock {
+  type: 'shuntsu' | 'koutsu' | 'kantsu';
+  id: number;
+  open: boolean;
+  isKan: boolean;
+  isAnkan: boolean;
+  isRonCompleted: boolean;
+}
+
+export type WaitType = 'ryanmen' | 'kanchan' | 'penchan' | 'tanki' | 'shanpon' | 'kokushi13';
+
+export interface WinDecomposition {
+  form: 'standard' | 'chiitoitsu' | 'kokushi';
+  pair: number;
+  pairs?: number[];
+  blocks: DecompBlock[];
+  waitType: WaitType;
+  winTileId: number;
+}
+
+export interface UkeireResult {
+  shanten: number;
+  ukeire: number;
+  tiles: Array<{ id: number; remain: number }>;
+}
+
+const suitCache = new Map<number, Array<[number, number]>>();
+
+function encodeSuit9(counts: Int8Array, offset: number): number {
+  let key = 0;
+  for (let i = 0; i < 9; i++) {
+    key = (key << 3) | (counts[offset + i] & 7);
+  }
+  return key;
+}
+
+function computeSuitPairs(arr: number[]): Array<[number, number]> {
+  const best: Record<number, number> = {};
+
+  function record(m: number, t: number): void {
+    if (best[m] === undefined || t > best[m]) {
+      best[m] = t;
+    }
+  }
+
+  function searchTaatsu(idx: number, m: number, t: number): void {
+    while (idx < 9 && arr[idx] === 0) idx++;
+    if (idx >= 9) {
+      record(m, t);
+      return;
+    }
+    if (arr[idx] >= 2) {
+      arr[idx] -= 2;
+      searchTaatsu(idx, m, t + 1);
+      arr[idx] += 2;
+    }
+    if (idx + 1 < 9 && arr[idx + 1] >= 1) {
+      arr[idx]--;
+      arr[idx + 1]--;
+      searchTaatsu(idx, m, t + 1);
+      arr[idx]++;
+      arr[idx + 1]++;
+    }
+    if (idx + 2 < 9 && arr[idx + 2] >= 1) {
+      arr[idx]--;
+      arr[idx + 2]--;
+      searchTaatsu(idx, m, t + 1);
+      arr[idx]++;
+      arr[idx + 2]++;
+    }
+    arr[idx]--;
+    searchTaatsu(idx, m, t);
+    arr[idx]++;
+  }
+
+  function searchMelds(idx: number, m: number): void {
+    while (idx < 9 && arr[idx] === 0) idx++;
+    if (idx >= 9) {
+      searchTaatsu(0, m, 0);
+      return;
+    }
+    if (arr[idx] >= 3) {
+      arr[idx] -= 3;
+      searchMelds(idx, m + 1);
+      arr[idx] += 3;
+    }
+    if (idx + 2 < 9 && arr[idx + 1] >= 1 && arr[idx + 2] >= 1) {
+      arr[idx]--;
+      arr[idx + 1]--;
+      arr[idx + 2]--;
+      searchMelds(idx, m + 1);
+      arr[idx]++;
+      arr[idx + 1]++;
+      arr[idx + 2]++;
+    }
+    searchMelds(idx + 1, m);
+  }
+
+  searchMelds(0, 0);
+
+  const pairs: Array<[number, number]> = [];
+  for (const mKey of Object.keys(best)) {
+    const mk = parseInt(mKey, 10);
+    pairs.push([mk, best[mk]]);
+  }
+  return pairs;
+}
+
+function getSuitPairs(counts: Int8Array, offset: number): Array<[number, number]> {
+  const key = encodeSuit9(counts, offset);
+  const cached = suitCache.get(key);
+  if (cached) return cached;
+  const arr = [
+    counts[offset], counts[offset + 1], counts[offset + 2],
+    counts[offset + 3], counts[offset + 4], counts[offset + 5],
+    counts[offset + 6], counts[offset + 7], counts[offset + 8],
+  ];
+  const res = computeSuitPairs(arr);
+  suitCache.set(key, res);
+  return res;
+}
+
+export function calcStandardShanten(counts: Int8Array, meldCount = 0): number {
+  const k = meldCount || 0;
+  let minShanten = 8 - 2 * k;
+
+  function evalNoPair(): number {
+    const p0 = getSuitPairs(counts, 0);
+    const p1 = getSuitPairs(counts, 9);
+    const p2 = getSuitPairs(counts, 18);
+    let hm = 0;
+    let ht = 0;
+    for (let z = 27; z < 34; z++) {
+      if (counts[z] >= 3) hm++;
+      else if (counts[z] === 2) ht++;
+    }
+    let best = 8;
+    for (let i = 0; i < p0.length; i++) {
+      for (let j = 0; j < p1.length; j++) {
+        for (let l = 0; l < p2.length; l++) {
+          let m = k + p0[i][0] + p1[j][0] + p2[l][0] + hm;
+          let t = p0[i][1] + p1[j][1] + p2[l][1] + ht;
+          if (m > 4) m = 4;
+          const maxT = 4 - m;
+          if (t > maxT) t = maxT;
+          const sh = 8 - 2 * m - t;
+          if (sh < best) best = sh;
+        }
+      }
+    }
+    return best;
+  }
+
+  const shNoPair = evalNoPair();
+  if (shNoPair < minShanten) minShanten = shNoPair;
+
+  for (let id = 0; id < 34; id++) {
+    if (counts[id] >= 2) {
+      counts[id] -= 2;
+      const shWithPair = evalNoPair() - 1;
+      counts[id] += 2;
+      if (shWithPair < minShanten) minShanten = shWithPair;
+    }
+  }
+
+  return minShanten;
+}
+
+export function calcChiitoitsuShanten(counts: Int8Array): number {
+  let pairs = 0;
+  let kinds = 0;
+  for (let i = 0; i < 34; i++) {
+    if (counts[i] >= 1) kinds++;
+    if (counts[i] >= 2) pairs++;
+  }
+  return 6 - pairs + Math.max(0, 7 - kinds);
+}
+
+export function calcKokushiShanten(counts: Int8Array): number {
+  let kinds = 0;
+  let hasPair = false;
+  for (let i = 0; i < YAOCHU_IDS.length; i++) {
+    const c = counts[YAOCHU_IDS[i]];
+    if (c >= 1) kinds++;
+    if (c >= 2) hasPair = true;
+  }
+  return 13 - kinds - (hasPair ? 1 : 0);
+}
+
+export function calcShanten(counts: Int8Array, meldCount = 0): number {
+  const k = meldCount || 0;
+  let best = calcStandardShanten(counts, k);
+  if (k === 0) {
+    const cSh = calcChiitoitsuShanten(counts);
+    if (cSh < best) best = cSh;
+    const kSh = calcKokushiShanten(counts);
+    if (kSh < best) best = kSh;
+  }
+  return best;
+}
+
+interface ClosedMeldSpec {
+  type: 'koutsu' | 'shuntsu';
+  id: number;
+}
+
+function extractStandardDecompositions(
+  counts: Int8Array,
+  needMelds: number,
+): Array<{ pair: number; closedMelds: ClosedMeldSpec[] }> {
+  let results: ClosedMeldSpec[][] = [];
+  let chosen: ClosedMeldSpec[] = [];
+
+  function extractMelds(startIdx: number, remain: number): void {
+    if (remain === 0) {
+      for (let z = 0; z < 34; z++) {
+        if (counts[z] !== 0) return;
+      }
+      results.push(chosen.slice());
+      return;
+    }
+    let idx = startIdx;
+    while (idx < 34 && counts[idx] === 0) idx++;
+    if (idx >= 34) return;
+
+    if (counts[idx] >= 3) {
+      counts[idx] -= 3;
+      chosen.push({ type: 'koutsu', id: idx });
+      extractMelds(idx, remain - 1);
+      chosen.pop();
+      counts[idx] += 3;
+    }
+
+    if (idx < 27 && idx % 9 <= 6 && counts[idx + 1] >= 1 && counts[idx + 2] >= 1) {
+      counts[idx]--;
+      counts[idx + 1]--;
+      counts[idx + 2]--;
+      chosen.push({ type: 'shuntsu', id: idx });
+      extractMelds(idx, remain - 1);
+      chosen.pop();
+      counts[idx]++;
+      counts[idx + 1]++;
+      counts[idx + 2]++;
+    }
+  }
+
+  const fullResults: Array<{ pair: number; closedMelds: ClosedMeldSpec[] }> = [];
+  for (let pairId = 0; pairId < 34; pairId++) {
+    if (counts[pairId] >= 2) {
+      counts[pairId] -= 2;
+      results = [];
+      chosen = [];
+      extractMelds(0, needMelds);
+      counts[pairId] += 2;
+      for (let r = 0; r < results.length; r++) {
+        fullResults.push({
+          pair: pairId,
+          closedMelds: results[r],
+        });
+      }
+    }
+  }
+  return fullResults;
+}
+
+function isChiitoitsu(counts: Int8Array): boolean {
+  let pairs = 0;
+  for (let i = 0; i < 34; i++) {
+    if (counts[i] === 2) pairs++;
+    else if (counts[i] !== 0) return false;
+  }
+  return pairs === 7;
+}
+
+function isKokushi(counts: Int8Array): number {
+  let pairId = -1;
+  let total = 0;
+  for (let i = 0; i < 34; i++) total += counts[i];
+  if (total !== 14) return -1;
+  for (let j = 0; j < YAOCHU_IDS.length; j++) {
+    const id = YAOCHU_IDS[j];
+    const c = counts[id];
+    if (c === 0) return -1;
+    if (c === 2) {
+      if (pairId !== -1) return -1;
+      pairId = id;
+    } else if (c !== 1) {
+      return -1;
+    }
+  }
+  return pairId;
+}
+
+function getShuntsuWaitType(startId: number, winTileId: number): WaitType {
+  const pos = winTileId - startId;
+  const num = startId % 9;
+  if (pos === 1) return 'kanchan';
+  if (pos === 0 && num === 6) return 'penchan';
+  if (pos === 2 && num === 0) return 'penchan';
+  return 'ryanmen';
+}
+
+function normalizeOpenMeld(meld: Meld): DecompBlock {
+  const ids = meld.tiles.map((t) => t.id).sort((a, b) => a - b);
+  if (meld.type === 'chi') {
+    return { type: 'shuntsu', id: ids[0], open: true, isKan: false, isAnkan: false, isRonCompleted: false };
+  }
+  if (meld.type === 'pon') {
+    return { type: 'koutsu', id: ids[0], open: true, isKan: false, isAnkan: false, isRonCompleted: false };
+  }
+  if (meld.type === 'ankan') {
+    return { type: 'kantsu', id: ids[0], open: false, isKan: true, isAnkan: true, isRonCompleted: false };
+  }
+  return { type: 'kantsu', id: ids[0], open: true, isKan: true, isAnkan: false, isRonCompleted: false };
+}
+
+export function getWinDecompositions(
+  handCounts: Int8Array,
+  melds: Meld[],
+  winTileId: number,
+  isTsumo: boolean,
+): WinDecomposition[] {
+  const k = melds ? melds.length : 0;
+  const counts = new Int8Array(handCounts);
+  let totalClosed = 0;
+  for (let i = 0; i < 34; i++) totalClosed += counts[i];
+  if (totalClosed !== 14 - 3 * k) return [];
+
+  const interpretations: WinDecomposition[] = [];
+  const normOpen = (melds || []).map(normalizeOpenMeld);
+
+  const stdList = extractStandardDecompositions(counts, 4 - k);
+  for (let s = 0; s < stdList.length; s++) {
+    const d = stdList[s];
+
+    if (d.pair === winTileId) {
+      const blocksPair: DecompBlock[] = d.closedMelds
+        .map(
+          (m): DecompBlock => ({
+            type: m.type,
+            id: m.id,
+            open: false,
+            isKan: false,
+            isAnkan: false,
+            isRonCompleted: false,
+          }),
+        )
+        .concat(normOpen);
+      interpretations.push({
+        form: 'standard',
+        pair: d.pair,
+        blocks: blocksPair,
+        waitType: 'tanki',
+        winTileId,
+      });
+    }
+
+    const seenAttr: Record<string, boolean> = {};
+    for (let bi = 0; bi < d.closedMelds.length; bi++) {
+      const cm = d.closedMelds[bi];
+      const contains =
+        (cm.type === 'koutsu' && cm.id === winTileId) ||
+        (cm.type === 'shuntsu' && winTileId >= cm.id && winTileId <= cm.id + 2);
+      if (!contains) continue;
+
+      const attrKey = `${cm.type}:${cm.id}`;
+      if (seenAttr[attrKey]) continue;
+      seenAttr[attrKey] = true;
+
+      const waitType: WaitType =
+        cm.type === 'koutsu' ? 'shanpon' : getShuntsuWaitType(cm.id, winTileId);
+      const blocksMeld: DecompBlock[] = d.closedMelds
+        .map(
+          (m, idx): DecompBlock => ({
+            type: m.type,
+            id: m.id,
+            open: false,
+            isKan: false,
+            isAnkan: false,
+            isRonCompleted: !isTsumo && idx === bi && m.type === 'koutsu',
+          }),
+        )
+        .concat(normOpen);
+
+      interpretations.push({
+        form: 'standard',
+        pair: d.pair,
+        blocks: blocksMeld,
+        waitType,
+        winTileId,
+      });
+    }
+  }
+
+  if (k === 0 && isChiitoitsu(counts)) {
+    const pairs: number[] = [];
+    for (let p = 0; p < 34; p++) {
+      if (counts[p] === 2) pairs.push(p);
+    }
+    interpretations.push({
+      form: 'chiitoitsu',
+      pair: winTileId,
+      pairs,
+      blocks: [],
+      waitType: 'tanki',
+      winTileId,
+    });
+  }
+
+  if (k === 0) {
+    const kPair = isKokushi(counts);
+    if (kPair !== -1) {
+      interpretations.push({
+        form: 'kokushi',
+        pair: kPair,
+        blocks: [],
+        waitType: kPair === winTileId ? 'kokushi13' : 'tanki',
+        winTileId,
+      });
+    }
+  }
+
+  return interpretations;
+}
+
+export function isWinningHandCounts(handCounts: Int8Array, meldCount = 0): boolean {
+  const k = meldCount || 0;
+  const counts = new Int8Array(handCounts);
+  let total = 0;
+  for (let i = 0; i < 34; i++) total += counts[i];
+  if (total !== 14 - 3 * k) return false;
+  if (k === 0) {
+    if (isChiitoitsu(counts)) return true;
+    if (isKokushi(counts) !== -1) return true;
+  }
+  return extractStandardDecompositions(counts, 4 - k).length > 0;
+}
+
+export function getWaitingTiles(handTiles: Tile[], melds: Meld[]): number[] {
+  const k = melds ? melds.length : 0;
+  if (handTiles.length !== 13 - 3 * k) return [];
+
+  const counts = toCounts(handTiles);
+  const ownUsed = new Int8Array(counts);
+  if (melds) {
+    for (let i = 0; i < melds.length; i++) {
+      const mt = melds[i].tiles;
+      for (let j = 0; j < mt.length; j++) {
+        ownUsed[mt[j].id]++;
+      }
+    }
+  }
+
+  const waits: number[] = [];
+  for (let id = 0; id < 34; id++) {
+    if (ownUsed[id] >= 4) continue;
+    counts[id]++;
+    if (isWinningHandCounts(counts, k)) {
+      waits.push(id);
+    }
+    counts[id]--;
+  }
+  return waits;
+}
+
+export function isDiscardFuriten(
+  handTiles: Tile[],
+  melds: Meld[],
+  discards: DiscardRecord[],
+): boolean {
+  const waits = getWaitingTiles(handTiles, melds);
+  if (waits.length === 0) return false;
+  const waitSet: Record<number, boolean> = {};
+  for (let i = 0; i < waits.length; i++) waitSet[waits[i]] = true;
+  for (let j = 0; j < discards.length; j++) {
+    const id = discards[j].tile.id;
+    if (waitSet[id]) return true;
+  }
+  return false;
+}
+
+export function canRiichiAnkan(
+  handTiles: Tile[],
+  melds: Meld[],
+  drawnTileId: number,
+): boolean {
+  if (!handTiles || handTiles.length !== 14 - 3 * melds.length) return false;
+  const counts = toCounts(handTiles);
+  if (counts[drawnTileId] !== 4) return false;
+
+  const beforeHand: Tile[] = [];
+  let removedOne = false;
+  for (let i = 0; i < handTiles.length; i++) {
+    if (!removedOne && handTiles[i].id === drawnTileId) {
+      removedOne = true;
+      continue;
+    }
+    beforeHand.push(handTiles[i]);
+  }
+  const waitsBefore = getWaitingTiles(beforeHand, melds);
+  if (waitsBefore.length === 0) return false;
+
+  const beforeCounts = toCounts(beforeHand);
+  for (let w = 0; w < waitsBefore.length; w++) {
+    const wid = waitsBefore[w];
+    beforeCounts[wid]++;
+    if (melds.length === 0 && (isChiitoitsu(beforeCounts) || isKokushi(beforeCounts) !== -1)) {
+      beforeCounts[wid]--;
+      return false;
+    }
+    const decomps = extractStandardDecompositions(beforeCounts, 4 - melds.length);
+    beforeCounts[wid]--;
+    if (decomps.length === 0) return false;
+    for (let d = 0; d < decomps.length; d++) {
+      let hasKoutsu = false;
+      for (let m = 0; m < decomps[d].closedMelds.length; m++) {
+        const cm = decomps[d].closedMelds[m];
+        if (cm.type === 'koutsu' && cm.id === drawnTileId) {
+          hasKoutsu = true;
+          break;
+        }
+      }
+      if (!hasKoutsu) return false;
+    }
+  }
+
+  const afterHand = handTiles.filter((t) => t.id !== drawnTileId);
+  const fakeAnkan: Meld = {
+    type: 'ankan',
+    tiles: [
+      { uid: -1, id: drawnTileId, isRed: false },
+      { uid: -2, id: drawnTileId, isRed: false },
+      { uid: -3, id: drawnTileId, isRed: false },
+      { uid: -4, id: drawnTileId, isRed: false },
+    ],
+    calledTile: null,
+    from: -1,
+  };
+  const waitsAfter = getWaitingTiles(afterHand, melds.concat([fakeAnkan]));
+  if (waitsAfter.length !== waitsBefore.length) return false;
+  for (let k = 0; k < waitsBefore.length; k++) {
+    if (waitsBefore[k] !== waitsAfter[k]) return false;
+  }
+  return true;
+}
+
+export function calcUkeire(
+  counts: Int8Array,
+  meldCount: number,
+  visibleCounts?: Int8Array,
+): UkeireResult {
+  const baseShanten = calcShanten(counts, meldCount);
+  let totalRemain = 0;
+  const tiles: Array<{ id: number; remain: number }> = [];
+  for (let id = 0; id < 34; id++) {
+    const remain = 4 - (visibleCounts ? visibleCounts[id] : counts[id]);
+    if (remain <= 0 || counts[id] >= 4) continue;
+    counts[id]++;
+    const nextSh = calcShanten(counts, meldCount);
+    counts[id]--;
+    if (nextSh < baseShanten) {
+      totalRemain += remain;
+      tiles.push({ id, remain });
+    }
+  }
+  return { shanten: baseShanten, ukeire: totalRemain, tiles };
+}

@@ -1,0 +1,6 @@
+{
+  "name": "四麻 3D — 立体手牌麻雀",
+  "description": "自身の手牌も含めて完全3Dで楽しめる、完全ローカル動作の4人打ちリーチ麻雀（人間1人＋CPU3人）。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

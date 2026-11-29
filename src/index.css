@@ -9,18 +9,277 @@
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background-color: #091913;
-    color: #f3f4f6;
-    font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", Meiryo, sans-serif;
+    background-color: #070b09;
+    color: #efe9dc;
+    font-family: "Zen Kaku Gothic New", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", Meiryo, sans-serif;
     user-select: none;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 }
 
 .font-serif-jp {
-  font-family: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", Georgia, serif;
+  font-family: "Shippori Mincho", "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", Georgia, serif;
+}
+
+.font-mono {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+   Compositor-Only Keyframes (transform / opacity only — zero layout thrash)
+   ============================================================================ */
+
+@keyframes waSplashIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.985);
+  }
+  18% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  82% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(1.01);
+  }
+}
+
+@keyframes waYakuStepIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(-10px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes waCutInBand {
+  0% {
+    opacity: 0;
+    transform: scaleY(0.15) scaleX(1.04);
+  }
+  18% {
+    opacity: 1;
+    transform: scaleY(1) scaleX(1);
+  }
+  84% {
+    opacity: 1;
+    transform: scaleY(1) scaleX(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleY(0.82) scaleX(1.02);
+  }
+}
+
+@keyframes waCutInTextSlam {
+  0% {
+    opacity: 0;
+    transform: scale(1.36) translate3d(0, 4px, 0);
+  }
+  26% {
+    opacity: 1;
+    transform: scale(0.97) translate3d(0, 0, 0);
+  }
+  42% {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  88% {
+    opacity: 1;
+    transform: scale(1.015) translate3d(0, 0, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.06) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes waSlashSweep {
+  0% {
+    opacity: 0;
+    transform: translate3d(-45%, 0, 0) skewX(-24deg);
+  }
+  28% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(130%, 0, 0) skewX(-24deg);
+  }
+}
+
+@keyframes waTsumoBurstRing {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.35);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.15);
+  }
+}
+
+@keyframes waStampSlam {
+  0% {
+    opacity: 0;
+    transform: scale(1.65) rotate(-3deg);
+  }
+  58% {
+    opacity: 1;
+    transform: scale(0.94) rotate(0.5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes waPanelImpact {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  20% {
+    transform: translate3d(-4px, 2px, 0);
+  }
+  40% {
+    transform: translate3d(4px, -2px, 0);
+  }
+  65% {
+    transform: translate3d(-2px, 1px, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes waGoldSheen {
+  0% {
+    opacity: 0;
+    transform: translate3d(-120%, 0, 0) skewX(-20deg);
+  }
+  30% {
+    opacity: 0.55;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(240%, 0, 0) skewX(-20deg);
+  }
+}
+
+@keyframes waSunburstRotate {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes waFoilFloat {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 26px, 0) rotate(0deg) scale(0.75);
+  }
+  18% {
+    opacity: 0.88;
+  }
+  82% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--foil-dx, 28px), -84px, 0) rotate(var(--foil-rot, 160deg)) scale(1.05);
+  }
+}
+
+@keyframes waUraFlip {
+  0% {
+    opacity: 0.25;
+    transform: scaleX(0.08) translate3d(0, -4px, 0);
+  }
+  55% {
+    opacity: 1;
+    transform: scaleX(1.08) translate3d(0, -2px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleX(1) translate3d(0, 0, 0);
+  }
+}
+
+.animate-wa-splash {
+  animation: waSplashIn 980ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-wa-yaku {
+  animation: waYakuStepIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-cutin-band {
+  animation: waCutInBand var(--cutin-dur, 750ms) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-cutin-text {
+  animation: waCutInTextSlam var(--cutin-dur, 750ms) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-slash-sweep {
+  animation: waSlashSweep 540ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-tsumo-ring {
+  animation: waTsumoBurstRing 680ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-win-stamp {
+  animation: waStampSlam 340ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-panel-impact {
+  animation: waPanelImpact 260ms ease-out forwards;
+}
+
+.animate-gold-sheen {
+  animation: waGoldSheen 1400ms cubic-bezier(0.22, 1, 0.36, 1) 180ms forwards;
+}
+
+.animate-sunburst {
+  animation: waSunburstRotate 26s linear infinite;
+}
+
+.animate-foil-float {
+  animation: waFoilFloat var(--foil-dur, 3.2s) ease-out var(--foil-delay, 0s) infinite;
+}
+
+.animate-ura-flip {
+  animation: waUraFlip var(--ura-dur, 400ms) cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-wa-splash,
+  .animate-wa-yaku,
+  .animate-cutin-band,
+  .animate-cutin-text,
+  .animate-slash-sweep,
+  .animate-tsumo-ring,
+  .animate-win-stamp,
+  .animate-panel-impact,
+  .animate-gold-sheen,
+  .animate-sunburst,
+  .animate-foil-float,
+  .animate-ura-flip {
+    animation: none !important;
+  }
 }

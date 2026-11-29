@@ -293,6 +293,7 @@ export type RoundResult =
       winType: 'tsumo' | 'ron' | 'chankan';
       winners: RoundWinner[];
       loserSeat: number;
+      deltas: number[];
       dealerKept: boolean;
     }
   | {

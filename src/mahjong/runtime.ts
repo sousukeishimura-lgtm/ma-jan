@@ -47,8 +47,9 @@ export type VisualEvent =
       isRiichiDeclare: boolean;
       sourceWorldPos?: SourceWorldPos | null;
     }
-  | { type: 'riichi'; seat: number }
-  | { type: 'call_banner'; label: string; seat: number }
+  | { type: 'riichi_declare'; seat: number; isDoubleRiichi?: boolean }
+  | { type: 'riichi'; seat: number; isDoubleRiichi?: boolean }
+  | { type: 'call_banner'; label: string; seat: number; seats?: number[] }
   | { type: 'round_end'; result: RoundResult | null };
 
 export interface RenderExtra {
@@ -89,6 +90,12 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export type MatchTempo = 'normal' | 'fast';
+
+export function getTempoDelayMs(tempo: MatchTempo): number {
+  return tempo === 'fast' ? 95 : 220;
+}
+
 export class GameEngine {
   state: GameState;
   cb: EngineCallbacks;
@@ -108,7 +115,12 @@ export class GameEngine {
         ? callbacks.cpuDelayMs
         : this.headless
           ? 0
-          : 230;
+          : 220;
+  }
+
+  setTempo(tempo: MatchTempo): void {
+    if (this.headless) return;
+    this.cpuDelayMs = getTempoDelayMs(tempo);
   }
 
   stop(): void {
@@ -449,6 +461,7 @@ export class GameEngine {
 
   applyTsumoWin(winnerSeat: number, scoreRes: ScoreResult): RoundResult {
     const st = this.state;
+    const beforeScores = st.players.map((p) => p.score);
     const winner = st.players[winnerSeat];
     const pay = scoreRes.payment;
 
@@ -475,6 +488,7 @@ export class GameEngine {
         },
       ],
       loserSeat: -1,
+      deltas: st.players.map((p, idx) => p.score - beforeScores[idx]),
       dealerKept: winnerSeat === st.dealer,
     };
   }
@@ -486,6 +500,7 @@ export class GameEngine {
     isChankan: boolean,
   ): RoundResult {
     const st = this.state;
+    const beforeScores = st.players.map((p) => p.score);
     ronSeats.sort(
       (a, b) => ((a - loserSeat + 4) % 4) - ((b - loserSeat + 4) % 4),
     );
@@ -528,6 +543,7 @@ export class GameEngine {
       winType: isChankan ? 'chankan' : 'ron',
       winners,
       loserSeat,
+      deltas: st.players.map((p, idx) => p.score - beforeScores[idx]),
       dealerKept: dealerWon,
     };
   }
@@ -794,6 +810,16 @@ export class GameEngine {
             ? action.sourceWorldPos || null
             : null;
 
+        if (isRiichiDecl) {
+          const isDoubleRiichi = player.discards.length === 0 && !st.anyCallOccurred;
+          await this.emitVisualEvent(sid, {
+            type: 'riichi_declare',
+            seat,
+            isDoubleRiichi,
+          });
+          if (!this.isActive(sid)) return null;
+        }
+
         this.emitRender({ event: 'discard_flight_start', seat, tile: chosenTile });
 
         await this.emitVisualEvent(sid, {
@@ -851,6 +877,7 @@ export class GameEngine {
             type: 'call_banner',
             label: 'ロン',
             seat: chankanRons[0],
+            seats: chankanRons.slice(),
           });
           if (!this.isActive(sid)) return null;
           roundResult = this.applyRonWins(chankanRons, kSeat, kTile, true);
@@ -903,6 +930,7 @@ export class GameEngine {
             type: 'call_banner',
             label: 'ロン',
             seat: ronSeats[0],
+            seats: ronSeats.slice(),
           });
           if (!this.isActive(sid)) return null;
           roundResult = this.applyRonWins(ronSeats, dSeat, dTile, false);
@@ -923,7 +951,11 @@ export class GameEngine {
             discarder.isDoubleRiichi = true;
           }
           this.emitRender({ event: 'riichi_confirmed', seat: dSeat });
-          await this.emitVisualEvent(sid, { type: 'riichi', seat: dSeat });
+          await this.emitVisualEvent(sid, {
+            type: 'riichi',
+            seat: dSeat,
+            isDoubleRiichi: discarder.isDoubleRiichi,
+          });
           if (!this.isActive(sid)) return null;
         }
 
@@ -1019,16 +1051,20 @@ export class GameEngine {
 }
 
 // ============================================================================
-// 6. Web Audio Procedural Sound Synthesis
+// 6. Web Audio Procedural Foley & Parlor Sound Synthesis
 // ============================================================================
 
 class MahjongAudio {
   private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
   private muted = false;
+  private volume = 0.78;
   private noiseBuffer: AudioBuffer | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private cinematicBus: GainNode | null = null;
 
-  private ensureContext(): AudioContext | null {
-    if (this.muted || typeof window === 'undefined') return null;
+  private ensureContext(): { ctx: AudioContext; out: AudioNode } | null {
+    if (this.muted || this.volume <= 0.001 || typeof window === 'undefined') return null;
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -1036,6 +1072,16 @@ class MahjongAudio {
     if (!this.ctx) {
       try {
         this.ctx = new AudioCtx();
+        this.masterGain = this.ctx.createGain();
+        this.masterGain.gain.setValueAtTime(this.volume, this.ctx.currentTime);
+        this.compressor = this.ctx.createDynamicsCompressor();
+        this.compressor.threshold.setValueAtTime(-8, this.ctx.currentTime);
+        this.compressor.knee.setValueAtTime(8, this.ctx.currentTime);
+        this.compressor.ratio.setValueAtTime(12, this.ctx.currentTime);
+        this.compressor.attack.setValueAtTime(0.003, this.ctx.currentTime);
+        this.compressor.release.setValueAtTime(0.14, this.ctx.currentTime);
+        this.masterGain.connect(this.compressor);
+        this.compressor.connect(this.ctx.destination);
       } catch {
         return null;
       }
@@ -1047,14 +1093,74 @@ class MahjongAudio {
         // ignore
       }
     }
-    return this.ctx;
+    if (!this.masterGain) {
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.setValueAtTime(this.volume, this.ctx.currentTime);
+      if (this.compressor) {
+        this.masterGain.connect(this.compressor);
+      } else {
+        this.masterGain.connect(this.ctx.destination);
+      }
+    }
+    return { ctx: this.ctx, out: this.masterGain };
+  }
+
+  /**
+   * Fade out any currently-ringing dramatic cinematic SFX over 50ms and allocate
+   * a fresh sub-bus so high-priority events (e.g., Riichi -> immediate Ron) stay clean.
+   */
+  private acquireCinematicBus(c: AudioContext, masterOut: AudioNode): GainNode {
+    const now = c.currentTime;
+    if (this.cinematicBus) {
+      const oldBus = this.cinematicBus;
+      try {
+        oldBus.gain.cancelScheduledValues(now);
+        oldBus.gain.setValueAtTime(Math.max(oldBus.gain.value, 0.0001), now);
+        oldBus.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
+        window.setTimeout(() => {
+          try {
+            oldBus.disconnect();
+          } catch {
+            // ignore
+          }
+        }, 70);
+      } catch {
+        // ignore
+      }
+    }
+    const fresh = c.createGain();
+    fresh.gain.setValueAtTime(1, now);
+    fresh.connect(masterOut);
+    this.cinematicBus = fresh;
+    return fresh;
+  }
+
+  stopCinematicSfx(): void {
+    if (!this.ctx || !this.cinematicBus) return;
+    const now = this.ctx.currentTime;
+    const oldBus = this.cinematicBus;
+    this.cinematicBus = null;
+    try {
+      oldBus.gain.cancelScheduledValues(now);
+      oldBus.gain.setValueAtTime(Math.max(oldBus.gain.value, 0.0001), now);
+      oldBus.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
+      window.setTimeout(() => {
+        try {
+          oldBus.disconnect();
+        } catch {
+          // ignore
+        }
+      }, 70);
+    } catch {
+      // ignore
+    }
   }
 
   unlock(): void {
-    const c = this.ensureContext();
-    if (c && c.state === 'suspended') {
+    const res = this.ensureContext();
+    if (res && res.ctx.state === 'suspended') {
       try {
-        void c.resume();
+        void res.ctx.resume();
       } catch {
         // ignore
       }
@@ -1065,7 +1171,7 @@ class MahjongAudio {
     if (this.noiseBuffer && this.noiseBuffer.sampleRate === c.sampleRate) {
       return this.noiseBuffer;
     }
-    const len = Math.floor(c.sampleRate * 0.05);
+    const len = Math.floor(c.sampleRate * 0.14);
     const buf = c.createBuffer(1, len, c.sampleRate);
     const data = buf.getChannelData(0);
     for (let i = 0; i < len; i++) {
@@ -1076,220 +1182,674 @@ class MahjongAudio {
   }
 
   playHoverTick(): void {
-    const c = this.ensureContext();
-    if (!c || c.state !== 'running') return;
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
     const now = c.currentTime;
     const o = c.createOscillator();
     o.type = 'sine';
-    o.frequency.setValueAtTime(1650 + Math.random() * 140, now);
-    o.frequency.exponentialRampToValueAtTime(1100, now + 0.018);
+    o.frequency.setValueAtTime(1750 + Math.random() * 140, now);
+    o.frequency.exponentialRampToValueAtTime(1180, now + 0.015);
     const g = c.createGain();
-    g.gain.setValueAtTime(0.035, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.02);
+    g.gain.setValueAtTime(0.026, now);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.018);
     o.connect(g);
-    g.connect(c.destination);
+    g.connect(out);
     o.start(now);
-    o.stop(now + 0.022);
+    o.stop(now + 0.02);
   }
 
-  playDiscard(): void {
-    const c = this.ensureContext();
-    if (!c || c.state !== 'running') return;
+  /** Soft velvet-brush + subtle tile-finger tap on draw */
+  playDraw(): void {
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
     const now = c.currentTime;
-    const jitter = 1 + (Math.random() * 0.08 - 0.04);
+    const jitter = 0.96 + Math.random() * 0.08;
 
-    // Layer 1: Hard crisp attack (2.5-4.5kHz bandpass noise)
     const src = c.createBufferSource();
     src.buffer = this.getNoiseBuffer(c);
     const bp = c.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(3400 * jitter, now);
-    bp.Q.setValueAtTime(2.2, now);
+    bp.frequency.setValueAtTime(1650 * jitter, now);
+    bp.Q.setValueAtTime(1.4, now);
+    const gNoise = c.createGain();
+    gNoise.gain.setValueAtTime(0.001, now);
+    gNoise.gain.linearRampToValueAtTime(0.07, now + 0.014);
+    gNoise.gain.exponentialRampToValueAtTime(0.0008, now + 0.055);
+    src.connect(bp);
+    bp.connect(gNoise);
+    gNoise.connect(out);
+    src.start(now);
+    src.stop(now + 0.06);
+
+    const tap = c.createOscillator();
+    tap.type = 'triangle';
+    tap.frequency.setValueAtTime(980 * jitter, now + 0.012);
+    tap.frequency.exponentialRampToValueAtTime(640 * jitter, now + 0.036);
+    const gTap = c.createGain();
+    gTap.gain.setValueAtTime(0.055, now + 0.012);
+    gTap.gain.exponentialRampToValueAtTime(0.0008, now + 0.042);
+    tap.connect(gTap);
+    gTap.connect(out);
+    tap.start(now + 0.012);
+    tap.stop(now + 0.046);
+  }
+
+  /** Layered porcelain-resin tile clack + felt thump with subtle micro-variation */
+  playDiscard(): void {
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
+    const now = c.currentTime;
+    const jitter = 1 + (Math.random() * 0.09 - 0.045);
+
+    // Layer 1: Hard crisp porcelain click (3.0-4.4kHz bandpass transient)
+    const src = c.createBufferSource();
+    src.buffer = this.getNoiseBuffer(c);
+    const bp = c.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(3550 * jitter, now);
+    bp.Q.setValueAtTime(2.6, now);
     const g1 = c.createGain();
-    g1.gain.setValueAtTime(0.38, now);
-    g1.gain.exponentialRampToValueAtTime(0.001, now + 0.012);
+    g1.gain.setValueAtTime(0.36, now);
+    g1.gain.exponentialRampToValueAtTime(0.001, now + 0.011);
     src.connect(bp);
     bp.connect(g1);
-    g1.connect(c.destination);
+    g1.connect(out);
     src.start(now);
     src.stop(now + 0.014);
 
-    // Layer 2: Tile body resonance (900-1400Hz decaying triangle)
+    // Layer 2: Dense tile body resonance (1.2kHz -> 820Hz)
     const oscTile = c.createOscillator();
     oscTile.type = 'triangle';
-    oscTile.frequency.setValueAtTime(1180 * jitter, now);
-    oscTile.frequency.exponentialRampToValueAtTime(860 * jitter, now + 0.032);
+    oscTile.frequency.setValueAtTime(1240 * jitter, now);
+    oscTile.frequency.exponentialRampToValueAtTime(810 * jitter, now + 0.028);
     const g2 = c.createGain();
-    g2.gain.setValueAtTime(0.22, now);
-    g2.gain.exponentialRampToValueAtTime(0.001, now + 0.036);
+    g2.gain.setValueAtTime(0.21, now);
+    g2.gain.exponentialRampToValueAtTime(0.001, now + 0.034);
     oscTile.connect(g2);
-    g2.connect(c.destination);
+    g2.connect(out);
     oscTile.start(now);
-    oscTile.stop(now + 0.04);
+    oscTile.stop(now + 0.038);
 
-    // Layer 3: Table mat low thump (180-260Hz)
+    // Layer 3: Felt mat wooden core low thump (210Hz -> 128Hz)
     const oscMat = c.createOscillator();
     oscMat.type = 'sine';
-    oscMat.frequency.setValueAtTime(220 * jitter, now);
-    oscMat.frequency.exponentialRampToValueAtTime(140 * jitter, now + 0.055);
+    oscMat.frequency.setValueAtTime(215 * jitter, now);
+    oscMat.frequency.exponentialRampToValueAtTime(126 * jitter, now + 0.052);
     const g3 = c.createGain();
-    g3.gain.setValueAtTime(0.26, now);
-    g3.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    g3.gain.setValueAtTime(0.28, now);
+    g3.gain.exponentialRampToValueAtTime(0.001, now + 0.058);
     oscMat.connect(g3);
-    g3.connect(c.destination);
+    g3.connect(out);
     oscMat.start(now);
-    oscMat.stop(now + 0.065);
+    oscMat.stop(now + 0.062);
   }
 
-  playRiichi(): void {
-    const c = this.ensureContext();
-    if (!c || c.state !== 'running') return;
+  /** Stage 1 Riichi declaration: deep taiko thump + sharp call accent */
+  playRiichiDeclare(isDoubleRiichi = false): void {
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
+    const bus = this.acquireCinematicBus(c, out);
     const now = c.currentTime;
-    const freqs = [520, 780];
-    for (let i = 0; i < freqs.length; i++) {
+
+    this.synthTaikoOn(c, bus, now, isDoubleRiichi ? 0.85 : 0.72, isDoubleRiichi ? 112 : 126);
+    if (isDoubleRiichi) {
+      this.synthTaikoOn(c, bus, now + 0.13, 0.88, 98);
+    }
+
+    // Crisp metallic suzu / kane glint (D5 + A5 + D6 harmonic shimmer)
+    const tones = isDoubleRiichi ? [587.33, 880.0, 1174.66] : [587.33, 880.0];
+    for (let i = 0; i < tones.length; i++) {
+      const t = now + 0.03 + i * 0.055;
       const o = c.createOscillator();
-      o.type = 'triangle';
-      o.frequency.setValueAtTime(freqs[i], now + i * 0.055);
+      o.type = 'sine';
+      o.frequency.setValueAtTime(tones[i], t);
+      const oHarm = c.createOscillator();
+      oHarm.type = 'triangle';
+      oHarm.frequency.setValueAtTime(tones[i] * 2.01, t);
       const g = c.createGain();
-      g.gain.setValueAtTime(0.2, now + i * 0.055);
-      g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.055 + 0.16);
+      g.gain.setValueAtTime(0.15, t);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.34);
+      const gH = c.createGain();
+      gH.gain.setValueAtTime(0.045, t);
+      gH.gain.exponentialRampToValueAtTime(0.0008, t + 0.18);
       o.connect(g);
-      g.connect(c.destination);
-      o.start(now + i * 0.055);
-      o.stop(now + i * 0.055 + 0.17);
+      oHarm.connect(gH);
+      g.connect(bus);
+      gH.connect(bus);
+      o.start(t);
+      oHarm.start(t);
+      o.stop(t + 0.36);
+      oHarm.stop(t + 0.2);
     }
   }
 
+  /** Stage 2 Riichi confirmation: tenbou stick snap on felt + resonant golden fifth */
+  playRiichi(): void {
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
+    const now = c.currentTime;
+
+    // Tenbou stick snap
+    const src = c.createBufferSource();
+    src.buffer = this.getNoiseBuffer(c);
+    const hp = c.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(2950, now);
+    hp.Q.setValueAtTime(3.4, now);
+    const gSnap = c.createGain();
+    gSnap.gain.setValueAtTime(0.34, now);
+    gSnap.gain.exponentialRampToValueAtTime(0.001, now + 0.025);
+    src.connect(hp);
+    hp.connect(gSnap);
+    gSnap.connect(out);
+    src.start(now);
+    src.stop(now + 0.032);
+
+    // Subtle secondary body clink of the tenbou stick landing
+    const clink = c.createOscillator();
+    clink.type = 'triangle';
+    clink.frequency.setValueAtTime(1480, now + 0.01);
+    clink.frequency.exponentialRampToValueAtTime(920, now + 0.055);
+    const gClink = c.createGain();
+    gClink.gain.setValueAtTime(0.14, now + 0.01);
+    gClink.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    clink.connect(gClink);
+    gClink.connect(out);
+    clink.start(now + 0.01);
+    clink.stop(now + 0.065);
+
+    // Warm resonant harmonic fifth (A5) confirmation bell
+    const o = c.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(880.0, now + 0.03);
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.11, now + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.3);
+    o.connect(g);
+    g.connect(out);
+    o.start(now + 0.03);
+    o.stop(now + 0.32);
+  }
+
+  /** Dry wooden hyoshigi-like clack for Pon / Chi / Kan */
   playCall(): void {
-    const c = this.ensureContext();
-    if (!c || c.state !== 'running') return;
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
+    const now = c.currentTime;
+
+    const partials = [
+      { f: 1460, amp: 0.22, decay: 0.055 },
+      { f: 2240, amp: 0.15, decay: 0.042 },
+      { f: 700, amp: 0.13, decay: 0.075 },
+    ];
+    for (const p of partials) {
+      const o = c.createOscillator();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(p.f, now);
+      o.frequency.exponentialRampToValueAtTime(p.f * 0.92, now + p.decay);
+      const g = c.createGain();
+      g.gain.setValueAtTime(p.amp, now);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + p.decay);
+      o.connect(g);
+      g.connect(out);
+      o.start(now);
+      o.stop(now + p.decay + 0.01);
+    }
+
+    const src = c.createBufferSource();
+    src.buffer = this.getNoiseBuffer(c);
+    const bp = c.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2450, now);
+    bp.Q.setValueAtTime(2.0, now);
+    const gn = c.createGain();
+    gn.gain.setValueAtTime(0.24, now);
+    gn.gain.exponentialRampToValueAtTime(0.001, now + 0.018);
+    src.connect(bp);
+    bp.connect(gn);
+    gn.connect(out);
+    src.start(now);
+    src.stop(now + 0.022);
+  }
+
+  /** Phase 1 Ron / Tsumo immediate dramatic impact strike */
+  playWinImpact(kind: 'ron' | 'tsumo', isDealIn = false): void {
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
+    const bus = this.acquireCinematicBus(c, out);
+    const now = c.currentTime;
+
+    if (isDealIn) {
+      // Heavy solemn dark taiko drop + tense minor second shimmer
+      this.synthTaikoOn(c, bus, now, 0.95, 92);
+      this.synthTaikoOn(c, bus, now + 0.18, 0.72, 74);
+      const dreadFreqs = [220.0, 233.08];
+      for (const f of dreadFreqs) {
+        const o = c.createOscillator();
+        o.type = 'sawtooth';
+        o.frequency.setValueAtTime(f, now + 0.02);
+        const lp = c.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(520, now + 0.02);
+        lp.frequency.exponentialRampToValueAtTime(180, now + 0.55);
+        const g = c.createGain();
+        g.gain.setValueAtTime(0.09, now + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.58);
+        o.connect(lp);
+        lp.connect(g);
+        g.connect(bus);
+        o.start(now + 0.02);
+        o.stop(now + 0.6);
+      }
+      return;
+    }
+
+    if (kind === 'ron') {
+      // Sharp shamisen/hyoshigi crack + booming taiko hit
+      this.synthTaikoOn(c, bus, now, 0.9, 118);
+      const crack = c.createBufferSource();
+      crack.buffer = this.getNoiseBuffer(c);
+      const bp = c.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2100, now);
+      bp.Q.setValueAtTime(1.8, now);
+      const gc = c.createGain();
+      gc.gain.setValueAtTime(0.32, now);
+      gc.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+      crack.connect(bp);
+      bp.connect(gc);
+      gc.connect(bus);
+      crack.start(now);
+      crack.stop(now + 0.055);
+
+      const chord = [587.33, 880.0];
+      for (const f of chord) {
+        const o = c.createOscillator();
+        o.type = 'triangle';
+        o.frequency.setValueAtTime(f, now + 0.02);
+        const g = c.createGain();
+        g.gain.setValueAtTime(0.14, now + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.34);
+        o.connect(g);
+        g.connect(bus);
+        o.start(now + 0.02);
+        o.stop(now + 0.36);
+      }
+    } else {
+      // Tsumo: resonant taiko + luminous rising koto arpeggio
+      this.synthTaikoOn(c, bus, now, 0.82, 128);
+      const notes = [440.0, 587.33, 783.99, 1174.66];
+      for (let i = 0; i < notes.length; i++) {
+        const t = now + 0.03 + i * 0.045;
+        const o = c.createOscillator();
+        o.type = 'triangle';
+        o.frequency.setValueAtTime(notes[i], t);
+        const g = c.createGain();
+        g.gain.setValueAtTime(0.13, t);
+        g.gain.exponentialRampToValueAtTime(0.0008, t + 0.32);
+        o.connect(g);
+        g.connect(bus);
+        o.start(t);
+        o.stop(t + 0.34);
+      }
+    }
+  }
+
+  /** Crisp porcelain flip sound for Riichi Ura-Dora reveal */
+  playUraFlip(): void {
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
     const now = c.currentTime;
     const o = c.createOscillator();
     o.type = 'sine';
-    o.frequency.setValueAtTime(660, now);
-    o.frequency.exponentialRampToValueAtTime(880, now + 0.09);
+    o.frequency.setValueAtTime(1046.5, now);
+    o.frequency.exponentialRampToValueAtTime(1567.98, now + 0.09);
     const g = c.createGain();
-    g.gain.setValueAtTime(0.18, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    g.gain.setValueAtTime(0.085, now);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.16);
     o.connect(g);
-    g.connect(c.destination);
+    g.connect(out);
+    o.start(now);
+    o.stop(now + 0.17);
+  }
+
+  /** Subtle ceremonial chime when a new round opens */
+  playRoundStart(): void {
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
+    const now = c.currentTime;
+    const notes = [440, 659.25];
+    for (let i = 0; i < notes.length; i++) {
+      const t = now + i * 0.07;
+      const o = c.createOscillator();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(notes[i], t);
+      const g = c.createGain();
+      g.gain.setValueAtTime(0.075, t);
+      g.gain.exponentialRampToValueAtTime(0.0006, t + 0.34);
+      o.connect(g);
+      g.connect(out);
+      o.start(t);
+      o.stop(t + 0.36);
+    }
+  }
+
+  /** Crisp incremental koto-pluck tick for sequential yaku reveal */
+  playYakuStep(stepIndex = 0): void {
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
+    const now = c.currentTime;
+    const scale = [587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66];
+    const freq = scale[Math.min(stepIndex, scale.length - 1)];
+
+    const o = c.createOscillator();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(freq, now);
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.095, now);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.14);
+    o.connect(g);
+    g.connect(out);
     o.start(now);
     o.stop(now + 0.15);
   }
 
+  /** Warm Japanese pentatonic pluck cadence for standard wins */
   playWin(): void {
-    const c = this.ensureContext();
-    if (!c || c.state !== 'running') return;
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
+    const bus = this.acquireCinematicBus(c, out);
     const now = c.currentTime;
-    const notes = [523.25, 659.25, 783.99, 1046.5];
+    this.synthTaikoOn(c, bus, now, 0.48, 128);
+    const notes = [587.33, 659.25, 880.0, 1174.66];
     for (let i = 0; i < notes.length; i++) {
-      const t = now + i * 0.07;
+      const t = now + 0.04 + i * 0.075;
       const o = c.createOscillator();
       o.type = 'triangle';
       o.frequency.setValueAtTime(notes[i], t);
+      const lp = c.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(2800, t);
+      lp.frequency.exponentialRampToValueAtTime(900, t + 0.32);
       const g = c.createGain();
-      g.gain.setValueAtTime(0.18, t);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
-      o.connect(g);
-      g.connect(c.destination);
+      g.gain.setValueAtTime(0.15, t);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.34);
+      o.connect(lp);
+      lp.connect(g);
+      g.connect(bus);
       o.start(t);
-      o.stop(t + 0.3);
+      o.stop(t + 0.36);
     }
   }
 
-  playTaiko(timeOffset = 0, volume = 0.5): void {
-    const c = this.ensureContext();
-    if (!c || c.state !== 'running') return;
-    const now = c.currentTime + timeOffset;
+  /** Multi-layered Taiko drum optimized for both studio headphones and small laptop speakers */
+  private synthTaikoOn(
+    c: AudioContext,
+    target: AudioNode,
+    atTime: number,
+    volume = 0.6,
+    basePitch = 122,
+  ): void {
+    // Layer 1: Low chest body resonance (sub/low sweep)
+    const low = c.createOscillator();
+    low.type = 'sine';
+    low.frequency.setValueAtTime(basePitch, atTime);
+    low.frequency.exponentialRampToValueAtTime(Math.max(42, basePitch * 0.38), atTime + 0.32);
+    const gLow = c.createGain();
+    gLow.gain.setValueAtTime(volume * 0.78, atTime);
+    gLow.gain.exponentialRampToValueAtTime(0.0008, atTime + 0.52);
+    low.connect(gLow);
+    gLow.connect(target);
+    low.start(atTime);
+    low.stop(atTime + 0.55);
 
-    const osc = c.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(138, now);
-    osc.frequency.exponentialRampToValueAtTime(42, now + 0.28);
-    const gOsc = c.createGain();
-    gOsc.gain.setValueAtTime(volume * 0.9, now);
-    gOsc.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
-    osc.connect(gOsc);
-    gOsc.connect(c.destination);
-    osc.start(now);
-    osc.stop(now + 0.48);
+    // Layer 2: Mid-low harmonic warmth (150-230Hz) so small laptop/tablet speakers feel rich punch
+    const mid = c.createOscillator();
+    mid.type = 'triangle';
+    mid.frequency.setValueAtTime(basePitch * 1.82, atTime);
+    mid.frequency.exponentialRampToValueAtTime(basePitch * 1.18, atTime + 0.16);
+    const lpMid = c.createBiquadFilter();
+    lpMid.type = 'lowpass';
+    lpMid.frequency.setValueAtTime(620, atTime);
+    const gMid = c.createGain();
+    gMid.gain.setValueAtTime(volume * 0.42, atTime);
+    gMid.gain.exponentialRampToValueAtTime(0.0008, atTime + 0.24);
+    mid.connect(lpMid);
+    lpMid.connect(gMid);
+    gMid.connect(target);
+    mid.start(atTime);
+    mid.stop(atTime + 0.26);
 
-    const noise = c.createBufferSource();
-    noise.buffer = this.getNoiseBuffer(c);
-    const filter = c.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(380, now);
-    const gNoise = c.createGain();
-    gNoise.gain.setValueAtTime(volume * 0.45, now);
-    gNoise.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
-    noise.connect(filter);
-    filter.connect(gNoise);
-    gNoise.connect(c.destination);
-    noise.start(now);
-    noise.stop(now + 0.09);
+    // Layer 3: Bachi stick skin slap transient (bandpass noise)
+    const slap = c.createBufferSource();
+    slap.buffer = this.getNoiseBuffer(c);
+    const bp = c.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(920, atTime);
+    bp.Q.setValueAtTime(1.1, atTime);
+    const gSlap = c.createGain();
+    gSlap.gain.setValueAtTime(volume * 0.48, atTime);
+    gSlap.gain.exponentialRampToValueAtTime(0.001, atTime + 0.055);
+    slap.connect(bp);
+    bp.connect(gSlap);
+    gSlap.connect(target);
+    slap.start(atTime);
+    slap.stop(atTime + 0.065);
+
+    // Layer 4: Short resonant wooden hall tail
+    const tail = c.createBufferSource();
+    tail.buffer = this.getNoiseBuffer(c);
+    const lpTail = c.createBiquadFilter();
+    lpTail.type = 'lowpass';
+    lpTail.frequency.setValueAtTime(310, atTime + 0.015);
+    const gTail = c.createGain();
+    gTail.gain.setValueAtTime(volume * 0.16, atTime + 0.015);
+    gTail.gain.exponentialRampToValueAtTime(0.0008, atTime + 0.18);
+    tail.connect(lpTail);
+    lpTail.connect(gTail);
+    gTail.connect(target);
+    tail.start(atTime + 0.015);
+    tail.stop(atTime + 0.2);
+  }
+
+  playTaiko(timeOffset = 0, volume = 0.55): void {
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
+    this.synthTaikoOn(c, out, c.currentTime + timeOffset, volume);
   }
 
   playManganFanfare(): void {
-    const c = this.ensureContext();
-    if (!c || c.state !== 'running') return;
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
+    const bus = this.acquireCinematicBus(c, out);
     const now = c.currentTime;
 
-    this.playTaiko(0, 0.6);
-    this.playTaiko(0.18, 0.75);
+    this.synthTaikoOn(c, bus, now, 0.62, 122);
+    this.synthTaikoOn(c, bus, now + 0.16, 0.76, 108);
 
-    const notes = [293.66, 349.23, 392.0, 440.0, 587.33];
+    const notes = [293.66, 329.63, 440.0, 587.33, 659.25];
     for (let i = 0; i < notes.length; i++) {
-      const t = now + 0.32 + i * 0.11;
+      const t = now + 0.24 + i * 0.088;
       const osc = c.createOscillator();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(notes[i], t);
+      const lp = c.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(2400, t);
+      lp.frequency.exponentialRampToValueAtTime(780, t + 0.52);
       const g = c.createGain();
-      g.gain.setValueAtTime(0.24, t);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.52);
-      osc.connect(g);
-      g.connect(c.destination);
+      g.gain.setValueAtTime(0.18, t);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.54);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(bus);
       osc.start(t);
-      osc.stop(t + 0.55);
+      osc.stop(t + 0.58);
+    }
+  }
+
+  playBaimanFanfare(): void {
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
+    const bus = this.acquireCinematicBus(c, out);
+    const now = c.currentTime;
+
+    this.synthTaikoOn(c, bus, now, 0.72, 118);
+    this.synthTaikoOn(c, bus, now + 0.14, 0.82, 104);
+    this.synthTaikoOn(c, bus, now + 0.29, 0.9, 96);
+
+    const chord = [293.66, 440.0, 587.33, 659.25, 880.0];
+    for (let i = 0; i < chord.length; i++) {
+      const t = now + 0.34 + i * 0.075;
+      const osc = c.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(chord[i], t);
+      const g = c.createGain();
+      g.gain.setValueAtTime(0.19, t);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.65);
+      osc.connect(g);
+      g.connect(bus);
+      osc.start(t);
+      osc.stop(t + 0.68);
     }
   }
 
   playYakumanSpecial(): void {
-    const c = this.ensureContext();
-    if (!c || c.state !== 'running') return;
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
+    const bus = this.acquireCinematicBus(c, out);
     const now = c.currentTime;
 
-    this.playTaiko(0, 0.65);
-    this.playTaiko(0.14, 0.75);
-    this.playTaiko(0.28, 0.95);
+    this.synthTaikoOn(c, bus, now, 0.68, 122);
+    this.synthTaikoOn(c, bus, now + 0.13, 0.78, 106);
+    this.synthTaikoOn(c, bus, now + 0.26, 0.92, 92);
 
-    const gongFreqs = [587.33, 880.0, 1174.66, 1760.0];
+    // Ceremonial temple gong chord
+    const gongFreqs = [293.66, 440.0, 587.33, 880.0];
     for (let i = 0; i < gongFreqs.length; i++) {
       const o = c.createOscillator();
       o.type = 'sine';
-      o.frequency.setValueAtTime(gongFreqs[i], now + 0.35);
+      o.frequency.setValueAtTime(gongFreqs[i], now + 0.32);
       const g = c.createGain();
-      g.gain.setValueAtTime(0.18 / (i + 1), now + 0.35);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 1.6);
+      g.gain.setValueAtTime(0.13 / (i + 1), now + 0.32);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 1.55);
       o.connect(g);
-      g.connect(c.destination);
-      o.start(now + 0.35);
-      o.stop(now + 1.65);
+      g.connect(bus);
+      o.start(now + 0.32);
+      o.stop(now + 1.6);
     }
 
-    const fanfare = [440.0, 554.37, 659.25, 880.0, 1108.73, 1318.51];
+    // Imperial pentatonic ascent
+    const fanfare = [440.0, 587.33, 659.25, 880.0, 1174.66];
     for (let i = 0; i < fanfare.length; i++) {
-      const t = now + 0.45 + i * 0.12;
+      const t = now + 0.38 + i * 0.1;
       const osc = c.createOscillator();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(fanfare[i], t);
       const g = c.createGain();
-      g.gain.setValueAtTime(0.28, t);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.7);
+      g.gain.setValueAtTime(0.2, t);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.7);
       osc.connect(g);
-      g.connect(c.destination);
+      g.connect(bus);
       osc.start(t);
-      osc.stop(t + 0.75);
+      osc.stop(t + 0.74);
     }
+  }
+
+  /** Solemn heavy low-taiko resonance when the player deals into an opponent's Ron */
+  playDealInImpact(): void {
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
+    const bus = this.acquireCinematicBus(c, out);
+    const now = c.currentTime;
+
+    this.synthTaikoOn(c, bus, now, 0.82, 86);
+    const sub = c.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(146.83, now + 0.08);
+    sub.frequency.exponentialRampToValueAtTime(110.0, now + 0.72);
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.14, now + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.76);
+    sub.connect(g);
+    g.connect(bus);
+    sub.start(now + 0.08);
+    sub.stop(now + 0.8);
+  }
+
+  /** Understated neutral bell cadence when two opponents resolve a hand */
+  playOtherWinChime(): void {
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
+    const bus = this.acquireCinematicBus(c, out);
+    const now = c.currentTime;
+
+    this.synthTaikoOn(c, bus, now, 0.38, 124);
+    const notes = [440.0, 587.33];
+    for (let i = 0; i < notes.length; i++) {
+      const t = now + 0.05 + i * 0.09;
+      const o = c.createOscillator();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(notes[i], t);
+      const g = c.createGain();
+      g.gain.setValueAtTime(0.1, t);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.32);
+      o.connect(g);
+      g.connect(bus);
+      o.start(t);
+      o.stop(t + 0.35);
+    }
+  }
+
+  playWinCue(cue: 'win' | 'mangan' | 'baiman' | 'yakuman' | 'deal_in' | 'other_win'): void {
+    switch (cue) {
+      case 'yakuman':
+        this.playYakumanSpecial();
+        break;
+      case 'baiman':
+        this.playBaimanFanfare();
+        break;
+      case 'mangan':
+        this.playManganFanfare();
+        break;
+      case 'deal_in':
+        this.playDealInImpact();
+        break;
+      case 'other_win':
+        this.playOtherWinChime();
+        break;
+      default:
+        this.playWin();
+        break;
+    }
+  }
+
+  setVolume(val: number): void {
+    this.volume = Math.max(0, Math.min(1, Number.isFinite(val) ? val : 0.78));
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.015);
+    }
+  }
+
+  getVolume(): number {
+    return this.volume;
   }
 
   setMuted(val: boolean): void {
@@ -1311,6 +1871,57 @@ if (typeof window !== 'undefined') {
   };
   window.addEventListener('pointerdown', onGesture, true);
   window.addEventListener('keydown', onGesture, true);
+}
+
+// ============================================================================
+// 6b. Local User Preferences Persistence (Volume / Mute / Tempo)
+// ============================================================================
+
+export interface UserPrefs {
+  volume: number;
+  muted: boolean;
+  tempo: MatchTempo;
+}
+
+const PREFS_STORAGE_KEY = 'mj4p_3d_prefs_v1';
+const DEFAULT_PREFS: UserPrefs = { volume: 0.78, muted: false, tempo: 'normal' };
+let memoryPrefs: UserPrefs = { ...DEFAULT_PREFS };
+
+export function normalizePrefs(raw: Partial<UserPrefs> | null | undefined): UserPrefs {
+  const vol =
+    typeof raw?.volume === 'number' && Number.isFinite(raw.volume)
+      ? Math.max(0, Math.min(1, raw.volume))
+      : DEFAULT_PREFS.volume;
+  const muted = typeof raw?.muted === 'boolean' ? raw.muted : DEFAULT_PREFS.muted;
+  const tempo: MatchTempo = raw?.tempo === 'fast' ? 'fast' : 'normal';
+  return { volume: vol, muted, tempo };
+}
+
+export function loadPrefs(): UserPrefs {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+      if (raw) {
+        memoryPrefs = normalizePrefs(JSON.parse(raw) as Partial<UserPrefs>);
+        return { ...memoryPrefs };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { ...memoryPrefs };
+}
+
+export function savePrefs(next: Partial<UserPrefs>): UserPrefs {
+  memoryPrefs = normalizePrefs({ ...memoryPrefs, ...next });
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(memoryPrefs));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { ...memoryPrefs };
 }
 
 // ============================================================================

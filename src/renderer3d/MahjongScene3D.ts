@@ -11,10 +11,16 @@ import {
 } from '../mahjong/rules';
 import type { SourceWorldPos } from '../mahjong/advisor';
 import {
+  MatchTempo,
   RenderExtra,
   VisualEvent,
   audio,
 } from '../mahjong/runtime';
+import {
+  detectReducedMotion,
+  resolveCameraPunchMs,
+  resolveCutInDurationMs,
+} from '../mahjong/vfx';
 import {
   SculptedTileParts,
   TD,
@@ -47,6 +53,7 @@ export interface HumanHandInteractionState {
 
 export interface MahjongSceneCallbacks {
   onHoverTile?: (tile: Tile | null) => void;
+  onHoverTableTile?: (tileId: number | null) => void;
   onClickTile?: (tile: Tile, worldPos: SourceWorldPos) => void;
   onFallback?: (reason: string) => void;
 }
@@ -97,6 +104,51 @@ function seatLocalToWorld(
   return { x: -lz, z: lx, rotY: -Math.PI / 2 };
 }
 
+const VFX_PARTICLE_POOL_SIZE = 90;
+const _vfxDummy = new THREE.Object3D();
+const _vfxColor = new THREE.Color();
+const _vfxDir = new THREE.Vector3();
+
+function createRadialGlowTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const g = c.getContext('2d');
+  if (g) {
+    const grad = g.createRadialGradient(128, 128, 8, 128, 128, 124);
+    grad.addColorStop(0, 'rgba(255,255,255,0.92)');
+    grad.addColorStop(0.28, 'rgba(255,255,255,0.46)');
+    grad.addColorStop(0.65, 'rgba(255,255,255,0.12)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 256, 256);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createTrailBeamTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 256;
+  const g = c.getContext('2d');
+  if (g) {
+    const grad = g.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0, 'rgba(255,255,255,0)');
+    grad.addColorStop(0.25, 'rgba(255,255,255,0.85)');
+    grad.addColorStop(0.7, 'rgba(255,255,255,0.55)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grad;
+    g.fillRect(10, 0, 44, 256);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 interface HumanHandSlot {
   parts: SculptedTileParts;
   hitbox: THREE.Mesh;
@@ -142,10 +194,12 @@ export class MahjongScene3D {
   private latestMarker!: THREE.Mesh;
   private pool: TableTileParts[] = [];
   private poolCursor = 0;
+  private highlightableTableMeshes: THREE.Object3D[] = [];
 
   // Player's own 3D sculpted hand (up to 14 slots)
   private humanSlots: HumanHandSlot[] = [];
   private hoveredSlotIdx = -1;
+  private hoveredTableTileId = -1;
   private interaction: HumanHandInteractionState = {
     canDiscard: false,
     allowedUids: new Set(),
@@ -161,11 +215,59 @@ export class MahjongScene3D {
 
   // Title showcase orbit vs playing camera
   private mode: 'title' | 'playing' = 'title';
+  private tempo: MatchTempo = 'normal';
   private cameraPreset: CameraPreset = 'standard';
   private camPosCurrent = new THREE.Vector3(0, 16.0, 16.4);
   private camLookCurrent = new THREE.Vector3(0, 0.05, 1.25);
   private pointerParallaxX = 0;
   private titleAngle = 0;
+
+  // Reusable 3D felt VFX pool (zero per-frame allocations)
+  private impactRing!: THREE.Mesh;
+  private impactRingMat!: THREE.MeshBasicMaterial;
+  private impactRingAge = 99;
+  private impactRingDuration = 0.55;
+  private impactRingMaxScale = 6.2;
+
+  private impactRingOuter!: THREE.Mesh;
+  private impactRingOuterMat!: THREE.MeshBasicMaterial;
+  private impactRingOuterAge = 99;
+  private impactRingOuterDuration = 0.68;
+  private impactRingOuterMaxScale = 8.4;
+
+  // Additive radial glow plane on felt (replaces PointLight for software-WebGL safety & zero tile blowout)
+  private feltGlowMesh!: THREE.Mesh;
+  private feltGlowMat!: THREE.MeshBasicMaterial;
+  private feltGlowAge = 99;
+  private feltGlowDur = 0.65;
+  private feltGlowPeakOpacity = 0.42;
+
+  // Riichi tenbou light trail + persistent subtle table aura
+  private riichiTrailMesh!: THREE.Mesh;
+  private riichiTrailMat!: THREE.MeshBasicMaterial;
+  private riichiTrailAge = 99;
+  private riichiTrailDur = 0.48;
+
+  private riichiAuraMesh!: THREE.Mesh;
+  private riichiAuraMat!: THREE.MeshBasicMaterial;
+  private anySeatRiichi = false;
+
+  // Gold-leaf pooled InstancedMesh particle system
+  private leafMesh!: THREE.InstancedMesh;
+  private leafMat!: THREE.MeshBasicMaterial;
+  private leafPos = new Float32Array(VFX_PARTICLE_POOL_SIZE * 3);
+  private leafVel = new Float32Array(VFX_PARTICLE_POOL_SIZE * 3);
+  private leafRot = new Float32Array(VFX_PARTICLE_POOL_SIZE * 3);
+  private leafSpin = new Float32Array(VFX_PARTICLE_POOL_SIZE * 3);
+  private leafAge = new Float32Array(VFX_PARTICLE_POOL_SIZE);
+  private leafLife = new Float32Array(VFX_PARTICLE_POOL_SIZE);
+  private leafScale = new Float32Array(VFX_PARTICLE_POOL_SIZE);
+  private activeLeafCount = 0;
+
+  // Damped camera recoil / zoom punch (hover-locked & exact restore)
+  private camPunchAge = 99;
+  private camPunchDur = 0;
+  private camPunchStrength = 0;
 
   // Raycasting
   private raycaster = new THREE.Raycaster();
@@ -206,8 +308,8 @@ export class MahjongScene3D {
     const h = Math.max(this.container.clientHeight || window.innerHeight || 640, 260);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0b1612);
-    this.scene.fog = new THREE.FogExp2(0x0b1612, 0.0115);
+    this.scene.background = new THREE.Color(0x070d0a);
+    this.scene.fog = new THREE.FogExp2(0x070d0a, 0.013);
 
     this.camera = new THREE.PerspectiveCamera(34, w / h, 0.2, 120);
     this.renderer = new THREE.WebGLRenderer({
@@ -217,7 +319,7 @@ export class MahjongScene3D {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.18;
+    this.renderer.toneMappingExposure = 1.15;
     this.renderer.setPixelRatio(
       this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2),
     );
@@ -244,17 +346,17 @@ export class MahjongScene3D {
     const roomEnv = new RoomEnvironment();
     this.envTex = pmrem.fromScene(roomEnv, 0.06).texture;
     this.scene.environment = this.envTex;
-    this.scene.environmentIntensity = 0.38;
+    this.scene.environmentIntensity = 0.34;
     roomEnv.dispose();
     pmrem.dispose();
 
-    // Tournament broadcast studio lighting rig (bright, crisp, even visibility across all 4 seats):
-    // 1) Bright cool-daylight hemisphere fill so walls, rivers & melds have zero murky shadows
-    const hemi = new THREE.HemisphereLight(0xe4eff7, 0x163d2d, 0.92);
+    // Quiet-luxury parlor lighting rig (warm overhead pool + clear shadowless readability):
+    // 1) Cool-warm balanced hemisphere fill so outer walls & rivers remain legible
+    const hemi = new THREE.HemisphereLight(0xe6eff5, 0x112d21, 0.84);
     this.scene.add(hemi);
 
-    // 2) Crisp overhead studio key light (angled slightly behind center so upright hand doesn't glare)
-    const keyLight = new THREE.DirectionalLight(0xfff6e8, 1.45);
+    // 2) Crisp warm-ivory overhead key light
+    const keyLight = new THREE.DirectionalLight(0xfff2dc, 1.48);
     keyLight.position.set(-2.2, 18.5, -1.8);
     if (!this.isSoftwareGl) {
       keyLight.castShadow = true;
@@ -272,13 +374,13 @@ export class MahjongScene3D {
     }
     this.scene.add(keyLight);
 
-    // 3) Overhead tournament table fixture light illuminating the 4 rivers & center console evenly
-    const pendantPool = new THREE.PointLight(0xfff1da, 34, 24, 1.6);
-    pendantPool.position.set(0, 7.2, -0.2);
+    // 3) Warm pendant table lamp casting an inviting pool over the 4 rivers & center compass
+    const pendantPool = new THREE.PointLight(0xffebd0, 38, 22, 1.65);
+    pendantPool.position.set(0, 7.0, -0.2);
     this.scene.add(pendantPool);
 
-    // 4) Soft front-angle fill light so the player's upright 3D hand faces read cleanly
-    const frontFill = new THREE.DirectionalLight(0xf3f7fc, 0.42);
+    // 4) Soft front fill so the player's upright 3D hand faces stay crisp and glare-free
+    const frontFill = new THREE.DirectionalLight(0xf6f8fb, 0.44);
     frontFill.position.set(2.4, 9.0, 12.0);
     this.scene.add(frontFill);
 
@@ -289,6 +391,7 @@ export class MahjongScene3D {
     this.buildTableTilePool();
     this.buildHuman3DHandSlots();
     this.buildRiichiSticksAndMarker();
+    this.buildVfxPool();
 
     this.proxyParts = createSculptedTile(this.lib, !this.isSoftwareGl);
     this.proxyParts.group.visible = false;
@@ -299,11 +402,15 @@ export class MahjongScene3D {
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(this.container);
 
+    this.applyImmediateCamera(w / h);
+
+    // Pre-warm shaders including VFX pool meshes so the very first Riichi / Ron never hitches
     if (!this.isSoftwareGl) {
+      this.setVfxMeshesVisibleForWarmup(true);
       this.renderer.compile(this.scene, this.camera);
+      this.setVfxMeshesVisibleForWarmup(false);
     }
 
-    this.applyImmediateCamera(w / h);
     this.lastTickTime = performance.now();
     this.startLoop();
   }
@@ -770,6 +877,498 @@ export class MahjongScene3D {
     this.latestMarker = new THREE.Mesh(markerGeo, markerMat);
     this.latestMarker.visible = false;
     this.scene.add(this.latestMarker);
+
+    // Primary inner brass-gold shockwave ring on felt
+    const ringGeo = new THREE.RingGeometry(0.82, 0.98, 56);
+    ringGeo.rotateX(-Math.PI / 2);
+    this.impactRingMat = new THREE.MeshBasicMaterial({
+      color: 0xe6be63,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      side: THREE.DoubleSide,
+    });
+    this.extraGeos.push(ringGeo);
+    this.extraMats.push(this.impactRingMat);
+    this.impactRing = new THREE.Mesh(ringGeo, this.impactRingMat);
+    this.impactRing.position.set(0, 0.032, 0);
+    this.impactRing.visible = false;
+    this.scene.add(this.impactRing);
+  }
+
+  private buildVfxPool(): void {
+    // 1) Secondary outer shockwave ring
+    const outerRingGeo = new THREE.RingGeometry(0.92, 1.0, 56);
+    outerRingGeo.rotateX(-Math.PI / 2);
+    this.impactRingOuterMat = new THREE.MeshBasicMaterial({
+      color: 0xf7df9c,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      side: THREE.DoubleSide,
+    });
+    this.extraGeos.push(outerRingGeo);
+    this.extraMats.push(this.impactRingOuterMat);
+    this.impactRingOuter = new THREE.Mesh(outerRingGeo, this.impactRingOuterMat);
+    this.impactRingOuter.position.set(0, 0.036, 0);
+    this.impactRingOuter.visible = false;
+    this.scene.add(this.impactRingOuter);
+
+    // 2) Additive radial glow plane directly above felt (zero PointLight cost, zero tile blowout)
+    const glowTex = createRadialGlowTexture();
+    const glowGeo = new THREE.PlaneGeometry(11.6, 11.6);
+    glowGeo.rotateX(-Math.PI / 2);
+    this.feltGlowMat = new THREE.MeshBasicMaterial({
+      color: 0xe8c063,
+      map: glowTex,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    this.extraTexs.push(glowTex);
+    this.extraGeos.push(glowGeo);
+    this.extraMats.push(this.feltGlowMat);
+    this.feltGlowMesh = new THREE.Mesh(glowGeo, this.feltGlowMat);
+    this.feltGlowMesh.position.set(0, 0.024, 0);
+    this.feltGlowMesh.visible = false;
+    this.scene.add(this.feltGlowMesh);
+
+    // 3) Riichi tenbou light trail ribbon
+    const trailTex = createTrailBeamTexture();
+    const trailGeo = new THREE.PlaneGeometry(0.76, 3.8);
+    trailGeo.rotateX(-Math.PI / 2);
+    this.riichiTrailMat = new THREE.MeshBasicMaterial({
+      color: 0xf5d276,
+      map: trailTex,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    this.extraTexs.push(trailTex);
+    this.extraGeos.push(trailGeo);
+    this.extraMats.push(this.riichiTrailMat);
+    this.riichiTrailMesh = new THREE.Mesh(trailGeo, this.riichiTrailMat);
+    this.riichiTrailMesh.position.set(0, 0.044, 0);
+    this.riichiTrailMesh.visible = false;
+    this.scene.add(this.riichiTrailMesh);
+
+    // 4) Persistent subtle Riichi golden rim aura around the center compass
+    const auraGeo = new THREE.RingGeometry(2.04, 2.34, 64);
+    auraGeo.rotateX(-Math.PI / 2);
+    this.riichiAuraMat = new THREE.MeshBasicMaterial({
+      color: 0xe6be63,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      side: THREE.DoubleSide,
+    });
+    this.extraGeos.push(auraGeo);
+    this.extraMats.push(this.riichiAuraMat);
+    this.riichiAuraMesh = new THREE.Mesh(auraGeo, this.riichiAuraMat);
+    this.riichiAuraMesh.position.set(0, 0.028, 0);
+    this.riichiAuraMesh.visible = false;
+    this.scene.add(this.riichiAuraMesh);
+
+    // 5) Pooled Gold-Leaf InstancedMesh (90 flakes, frustumCulled = false)
+    const leafGeo = new THREE.PlaneGeometry(0.16, 0.24);
+    this.leafMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.extraGeos.push(leafGeo);
+    this.extraMats.push(this.leafMat);
+
+    this.leafMesh = new THREE.InstancedMesh(leafGeo, this.leafMat, VFX_PARTICLE_POOL_SIZE);
+    this.leafMesh.frustumCulled = false;
+    this.leafMesh.visible = false;
+    _vfxDummy.position.set(0, -10, 0);
+    _vfxDummy.scale.setScalar(0);
+    _vfxDummy.updateMatrix();
+    _vfxColor.setHex(0xf3cf72);
+    for (let i = 0; i < VFX_PARTICLE_POOL_SIZE; i++) {
+      this.leafAge[i] = 99;
+      this.leafLife[i] = 1;
+      this.leafMesh.setMatrixAt(i, _vfxDummy.matrix);
+      this.leafMesh.setColorAt(i, _vfxColor);
+    }
+    this.leafMesh.instanceMatrix.needsUpdate = true;
+    if (this.leafMesh.instanceColor) this.leafMesh.instanceColor.needsUpdate = true;
+    this.scene.add(this.leafMesh);
+  }
+
+  private setVfxMeshesVisibleForWarmup(vis: boolean): void {
+    const op = vis ? 0.001 : 0;
+    if (this.impactRing) {
+      this.impactRing.visible = vis;
+      this.impactRingMat.opacity = op;
+    }
+    if (this.impactRingOuter) {
+      this.impactRingOuter.visible = vis;
+      this.impactRingOuterMat.opacity = op;
+    }
+    if (this.feltGlowMesh) {
+      this.feltGlowMesh.visible = vis;
+      this.feltGlowMat.opacity = op;
+    }
+    if (this.riichiTrailMesh) {
+      this.riichiTrailMesh.visible = vis;
+      this.riichiTrailMat.opacity = op;
+    }
+    if (this.riichiAuraMesh) {
+      this.riichiAuraMesh.visible = vis;
+      this.riichiAuraMat.opacity = op;
+    }
+    if (this.leafMesh) {
+      this.leafMesh.visible = vis;
+    }
+  }
+
+  public setTempo(tempo: MatchTempo): void {
+    this.tempo = tempo;
+  }
+
+  private isCameraPunchActive(): boolean {
+    return this.camPunchDur > 0 && this.camPunchAge < this.camPunchDur;
+  }
+
+  private triggerImpactRing(
+    colorHex: number,
+    maxScale = 6.2,
+    duration = 0.52,
+    originX = 0,
+    originZ = 0,
+    outerColorHex?: number,
+  ): void {
+    if (!this.impactRing) return;
+    this.impactRing.position.set(originX, 0.032, originZ);
+    this.impactRingMat.color.setHex(colorHex);
+    this.impactRingAge = 0;
+    this.impactRingDuration = duration;
+    this.impactRingMaxScale = maxScale;
+    this.impactRing.scale.setScalar(1.1);
+    this.impactRing.visible = true;
+
+    if (outerColorHex !== undefined && this.impactRingOuter) {
+      this.impactRingOuter.position.set(originX, 0.036, originZ);
+      this.impactRingOuterMat.color.setHex(outerColorHex);
+      this.impactRingOuterAge = 0;
+      this.impactRingOuterDuration = duration * 1.22;
+      this.impactRingOuterMaxScale = maxScale * 1.32;
+      this.impactRingOuter.scale.setScalar(1.3);
+      this.impactRingOuter.visible = true;
+    }
+  }
+
+  private triggerFeltGlow(
+    colorHex: number,
+    peakOpacity = 0.36,
+    duration = 0.65,
+    originX = 0,
+    originZ = 0,
+  ): void {
+    if (!this.feltGlowMesh) return;
+    this.feltGlowMesh.position.set(originX, 0.024, originZ);
+    this.feltGlowMat.color.setHex(colorHex);
+    this.feltGlowAge = 0;
+    this.feltGlowDur = duration;
+    this.feltGlowPeakOpacity = peakOpacity;
+    this.feltGlowMesh.scale.setScalar(0.8);
+    this.feltGlowMesh.visible = true;
+  }
+
+  private triggerRiichiTrail(seat: number, duration = 0.52): void {
+    if (!this.riichiTrailMesh) return;
+    const mid = seatLocalToWorld(seat, 0, 3.25);
+    this.riichiTrailMesh.position.set(mid.x, 0.044, mid.z);
+    this.riichiTrailMesh.rotation.set(0, mid.rotY, 0);
+    this.riichiTrailAge = 0;
+    this.riichiTrailDur = duration;
+    this.riichiTrailMesh.visible = true;
+  }
+
+  private triggerCameraPunch(strength: number, reducedMotion = false): void {
+    const ms = resolveCameraPunchMs(this.tempo, reducedMotion);
+    if (ms <= 0 || strength <= 0) return;
+    this.camPunchAge = 0;
+    this.camPunchDur = ms * 0.001;
+    this.camPunchStrength = strength;
+    // Clear hover immediately during recoil so pointer cannot mis-select an adjacent tile
+    if (this.hoveredSlotIdx !== -1) {
+      this.hoveredSlotIdx = -1;
+      this.callbacks.onHoverTile?.(null);
+    }
+  }
+
+  private spawnGoldLeafBurst(
+    count: number,
+    originX: number,
+    originZ: number,
+    palette: readonly number[],
+    spreadSpeed = 3.6,
+    upSpeed = 4.2,
+  ): void {
+    if (!this.leafMesh || count <= 0) return;
+    const toSpawn = Math.min(count, VFX_PARTICLE_POOL_SIZE);
+    let spawned = 0;
+    for (let i = 0; i < VFX_PARTICLE_POOL_SIZE && spawned < toSpawn; i++) {
+      if (this.leafAge[i] < this.leafLife[i] && spawned < toSpawn) {
+        // Reuse oldest slots only if needed on second pass
+        continue;
+      }
+      this.initLeafSlot(i, originX, originZ, palette, spreadSpeed, upSpeed);
+      spawned++;
+    }
+    // If pool was busy, overwrite slots from index 0 cleanly
+    for (let i = 0; spawned < toSpawn && i < VFX_PARTICLE_POOL_SIZE; i++) {
+      this.initLeafSlot(i, originX, originZ, palette, spreadSpeed, upSpeed);
+      spawned++;
+    }
+    this.activeLeafCount = VFX_PARTICLE_POOL_SIZE;
+    this.leafMesh.visible = true;
+    if (this.leafMesh.instanceColor) this.leafMesh.instanceColor.needsUpdate = true;
+  }
+
+  private initLeafSlot(
+    i: number,
+    originX: number,
+    originZ: number,
+    palette: readonly number[],
+    spreadSpeed: number,
+    upSpeed: number,
+  ): void {
+    const i3 = i * 3;
+    const angle = Math.random() * Math.PI * 2;
+    const radial = 0.25 + Math.random() * 1.15;
+    const spd = spreadSpeed * (0.45 + Math.random() * 0.85);
+    this.leafPos[i3] = originX + Math.cos(angle) * radial;
+    this.leafPos[i3 + 1] = 0.16 + Math.random() * 0.35;
+    this.leafPos[i3 + 2] = originZ + Math.sin(angle) * radial;
+
+    this.leafVel[i3] = Math.cos(angle) * spd;
+    this.leafVel[i3 + 1] = upSpeed * (0.55 + Math.random() * 0.65);
+    this.leafVel[i3 + 2] = Math.sin(angle) * spd;
+
+    this.leafRot[i3] = Math.random() * Math.PI * 2;
+    this.leafRot[i3 + 1] = Math.random() * Math.PI * 2;
+    this.leafRot[i3 + 2] = Math.random() * Math.PI * 2;
+
+    this.leafSpin[i3] = (Math.random() - 0.5) * 9.0;
+    this.leafSpin[i3 + 1] = (Math.random() - 0.5) * 9.0;
+    this.leafSpin[i3 + 2] = (Math.random() - 0.5) * 7.0;
+
+    this.leafAge[i] = 0;
+    this.leafLife[i] = 0.72 + Math.random() * 0.58;
+    this.leafScale[i] = 0.65 + Math.random() * 0.95;
+
+    const hex = palette[i % palette.length];
+    _vfxColor.setHex(hex);
+    this.leafMesh.setColorAt(i, _vfxColor);
+  }
+
+  public triggerCutInVfx(
+    kind: 'riichi_declare' | 'riichi_confirm' | 'ron' | 'tsumo' | 'call',
+    seat: number,
+    opts?: {
+      isDealIn?: boolean;
+      isDoubleRiichi?: boolean;
+      particleCount?: number;
+      reducedMotion?: boolean;
+    },
+  ): void {
+    if (!this.enabled) return;
+    const reduced = opts?.reducedMotion ?? detectReducedMotion();
+    const fast = this.tempo === 'fast';
+    const seatOrigin = seatLocalToWorld(seat, 0, 2.2);
+
+    if (kind === 'riichi_declare') {
+      // Stage 1: Crisp directional gold flash on the declaring seat without committing stick/aura yet
+      this.triggerFeltGlow(0xe8c063, reduced ? 0.16 : 0.28, fast ? 0.38 : 0.52, seatOrigin.x * 0.45, seatOrigin.z * 0.45);
+      if (!reduced) {
+        this.spawnGoldLeafBurst(
+          fast ? 16 : 26,
+          seatOrigin.x * 0.5,
+          seatOrigin.z * 0.5,
+          [0xf5d47a, 0xfff0c2, 0xe25546],
+          2.8,
+          3.4,
+        );
+      }
+      return;
+    }
+
+    if (kind === 'riichi_confirm') {
+      // Stage 2: Committed 1000-pt tenbou beam + dual gold-vermilion shockwave + foil burst + recoil
+      this.anySeatRiichi = true;
+      this.triggerRiichiTrail(seat, fast ? 0.36 : 0.54);
+      this.triggerImpactRing(0xe8c063, 7.0, fast ? 0.44 : 0.62, 0, 0, 0xdf4d3f);
+      this.triggerFeltGlow(0xe8c063, reduced ? 0.18 : 0.38, fast ? 0.45 : 0.72, 0, 0);
+      if (!reduced) {
+        const count = opts?.particleCount ?? (fast ? 28 : 48);
+        this.spawnGoldLeafBurst(
+          count,
+          seatOrigin.x * 0.35,
+          seatOrigin.z * 0.35,
+          [0xf5d47a, 0xfff3c8, 0xe8b048, 0xe35445],
+          3.9,
+          4.5,
+        );
+        this.triggerCameraPunch(opts?.isDoubleRiichi ? 0.42 : 0.3, reduced);
+      }
+      return;
+    }
+
+    if (kind === 'ron') {
+      this.riichiTrailAge = 99;
+      if (this.riichiTrailMesh) {
+        this.riichiTrailMesh.visible = false;
+        this.riichiTrailMat.opacity = 0;
+      }
+      const isDealIn = !!opts?.isDealIn;
+      this.triggerImpactRing(
+        isDealIn ? 0xb8241f : 0xe44a3c,
+        8.2,
+        fast ? 0.48 : 0.72,
+        0,
+        0,
+        isDealIn ? 0x6e1513 : 0xf4cd70,
+      );
+      this.triggerFeltGlow(
+        isDealIn ? 0x991c18 : 0xd9473a,
+        reduced ? 0.2 : isDealIn ? 0.34 : 0.44,
+        fast ? 0.5 : 0.8,
+        0,
+        0,
+      );
+      if (!reduced) {
+        const count = opts?.particleCount ?? (fast ? 38 : 66);
+        this.spawnGoldLeafBurst(
+          count,
+          0,
+          0,
+          isDealIn
+            ? [0xd9382e, 0x8f1a17, 0xd49c48]
+            : [0xf7d77e, 0xffefbe, 0xee5544, 0xd9a644],
+          4.8,
+          5.2,
+        );
+        this.triggerCameraPunch(isDealIn ? 0.46 : 0.38, reduced);
+      }
+      return;
+    }
+
+    if (kind === 'tsumo') {
+      this.riichiTrailAge = 99;
+      if (this.riichiTrailMesh) {
+        this.riichiTrailMesh.visible = false;
+        this.riichiTrailMat.opacity = 0;
+      }
+      // CUD-friendly high-luminance pale-asagi + warm gold core over deep jade felt
+      this.triggerImpactRing(0x7ef3e5, 8.2, fast ? 0.48 : 0.72, 0, 0, 0xf5d47a);
+      this.triggerFeltGlow(0x8cf4e6, reduced ? 0.18 : 0.4, fast ? 0.5 : 0.8, 0, 0);
+      if (!reduced) {
+        const count = opts?.particleCount ?? (fast ? 38 : 66);
+        this.spawnGoldLeafBurst(
+          count,
+          0,
+          0,
+          [0xf7d77e, 0xe8fffb, 0x7ef3e5, 0xfff3c8],
+          4.6,
+          5.3,
+        );
+        this.triggerCameraPunch(0.34, reduced);
+      }
+      return;
+    }
+
+    // Pon / Chi / Kan: brisk golden ring + light foil spark
+    this.triggerImpactRing(0xd9b25a, 5.2, fast ? 0.34 : 0.46, 0, 0);
+    this.triggerFeltGlow(0xd9b25a, reduced ? 0.1 : 0.2, fast ? 0.28 : 0.4, 0, 0);
+    if (!reduced) {
+      this.spawnGoldLeafBurst(
+        fast ? 12 : 20,
+        seatOrigin.x * 0.4,
+        seatOrigin.z * 0.4,
+        [0xf5d47a, 0xfff0c2],
+        2.8,
+        3.2,
+      );
+    }
+  }
+
+  /**
+   * Synchronously resets all active 3D VFX, particle pools, camera recoil, and tweens.
+   */
+  public resetAllVfx(): void {
+    this.cancelAnimations();
+    this.impactRingAge = 99;
+    this.impactRingOuterAge = 99;
+    this.feltGlowAge = 99;
+    this.riichiTrailAge = 99;
+    this.camPunchAge = 99;
+    this.camPunchDur = 0;
+    this.camPunchStrength = 0;
+    this.anySeatRiichi = false;
+    this.activeLeafCount = 0;
+
+    if (this.impactRing) {
+      this.impactRing.visible = false;
+      this.impactRingMat.opacity = 0;
+    }
+    if (this.impactRingOuter) {
+      this.impactRingOuter.visible = false;
+      this.impactRingOuterMat.opacity = 0;
+    }
+    if (this.feltGlowMesh) {
+      this.feltGlowMesh.visible = false;
+      this.feltGlowMat.opacity = 0;
+    }
+    if (this.riichiTrailMesh) {
+      this.riichiTrailMesh.visible = false;
+      this.riichiTrailMat.opacity = 0;
+    }
+    if (this.riichiAuraMesh) {
+      this.riichiAuraMesh.visible = false;
+      this.riichiAuraMat.opacity = 0;
+    }
+    if (this.leafMesh) {
+      this.leafMesh.visible = false;
+      _vfxDummy.position.set(0, -10, 0);
+      _vfxDummy.scale.setScalar(0);
+      _vfxDummy.updateMatrix();
+      for (let i = 0; i < VFX_PARTICLE_POOL_SIZE; i++) {
+        this.leafAge[i] = 99;
+        this.leafMesh.setMatrixAt(i, _vfxDummy.matrix);
+      }
+      this.leafMesh.instanceMatrix.needsUpdate = true;
+    }
+    if (this.camera) {
+      this.camera.position.copy(this.camPosCurrent);
+      this.camera.lookAt(this.camLookCurrent);
+    }
   }
 
   private bindPointerEvents(): void {
@@ -783,7 +1382,7 @@ export class MahjongScene3D {
     };
 
     const pickSlotIndex = (): number => {
-      if (this.mode !== 'playing') return -1;
+      if (this.mode !== 'playing' || this.isCameraPunchActive()) return -1;
       const activeBoxes: THREE.Object3D[] = [];
       for (let i = 0; i < this.humanSlots.length; i++) {
         if (this.humanSlots[i].visible && this.humanSlots[i].tile) {
@@ -797,6 +1396,15 @@ export class MahjongScene3D {
       return hits[0].object.userData.slotIndex as number;
     };
 
+    const pickTableTileId = (): number => {
+      if (this.mode !== 'playing' || this.highlightableTableMeshes.length === 0) return -1;
+      this.raycaster.setFromCamera(_ndc, this.camera);
+      const hits = this.raycaster.intersectObjects(this.highlightableTableMeshes, false);
+      if (hits.length === 0) return -1;
+      const tid = hits[0].object.userData.tableTileId;
+      return typeof tid === 'number' ? tid : -1;
+    };
+
     const onPointerMove = (ev: PointerEvent) => {
       if (this.disposed || !this.enabled) return;
       updateNdcFromEvent(ev);
@@ -805,29 +1413,52 @@ export class MahjongScene3D {
       this.lastRaycastMs = now;
 
       const idx = pickSlotIndex();
-      if (idx !== this.hoveredSlotIdx) {
-        this.hoveredSlotIdx = idx;
-        const slot = idx >= 0 ? this.humanSlots[idx] : null;
-        if (slot && slot.tile) {
-          dom.style.cursor = slot.isAllowed ? 'pointer' : 'default';
-          this.setHighlightTileId(slot.tile.id);
-          if (slot.isAllowed) audio.playHoverTick();
-          this.callbacks.onHoverTile?.(slot.tile);
-        } else {
-          dom.style.cursor = 'default';
-          this.setHighlightTileId(-1);
-          this.callbacks.onHoverTile?.(null);
+      if (idx >= 0) {
+        if (this.hoveredTableTileId !== -1) {
+          this.hoveredTableTileId = -1;
+          this.callbacks.onHoverTableTile?.(null);
         }
+        if (idx !== this.hoveredSlotIdx) {
+          this.hoveredSlotIdx = idx;
+          const slot = this.humanSlots[idx];
+          if (slot && slot.tile) {
+            dom.style.cursor = slot.isAllowed ? 'pointer' : 'default';
+            this.setHighlightTileId(slot.tile.id);
+            if (slot.isAllowed) audio.playHoverTick();
+            this.callbacks.onHoverTile?.(slot.tile);
+          }
+        }
+        return;
+      }
+
+      const leftHand = this.hoveredSlotIdx !== -1;
+      if (leftHand) {
+        this.hoveredSlotIdx = -1;
+        this.callbacks.onHoverTile?.(null);
+      }
+      dom.style.cursor = 'default';
+
+      const tableTid = pickTableTileId();
+      if (tableTid !== this.hoveredTableTileId) {
+        this.hoveredTableTileId = tableTid;
+        this.setHighlightTileId(tableTid);
+        this.callbacks.onHoverTableTile?.(tableTid >= 0 ? tableTid : null);
+      } else if (leftHand && tableTid === -1) {
+        this.setHighlightTileId(-1);
       }
     };
 
     const onPointerLeave = () => {
       this.pointerParallaxX = 0;
-      if (this.hoveredSlotIdx !== -1) {
+      const hadHand = this.hoveredSlotIdx !== -1;
+      const hadTable = this.hoveredTableTileId !== -1;
+      if (hadHand || hadTable) {
         this.hoveredSlotIdx = -1;
+        this.hoveredTableTileId = -1;
         dom.style.cursor = 'default';
         this.setHighlightTileId(-1);
-        this.callbacks.onHoverTile?.(null);
+        if (hadHand) this.callbacks.onHoverTile?.(null);
+        if (hadTable) this.callbacks.onHoverTableTile?.(null);
       }
     };
 
@@ -856,6 +1487,7 @@ export class MahjongScene3D {
     this.mode = mode;
     if (mode === 'playing') {
       this.hoveredSlotIdx = -1;
+      this.hoveredTableTileId = -1;
     }
   }
 
@@ -900,6 +1532,11 @@ export class MahjongScene3D {
       slot.isDimmed = inter.canDiscard && !isAllowed;
 
       const key = slot.tile.id + (slot.tile.isRed ? 'r' : '');
+      const isSameTileHi =
+        this.highlightTileId >= 0 &&
+        slot.tile.id === this.highlightTileId &&
+        (this.hoveredTableTileId >= 0 || i !== this.hoveredSlotIdx);
+
       if (slot.isDimmed) {
         slot.parts.ivoryMesh.material = this.lib.ivoryBodyDimMat;
         slot.parts.jadeMesh.material = this.lib.jadeBackDimMat;
@@ -908,6 +1545,10 @@ export class MahjongScene3D {
         slot.parts.ivoryMesh.material = this.lib.ivoryBodySelectedMat;
         slot.parts.jadeMesh.material = this.lib.jadeBackCapMat;
         slot.parts.faceMesh.material = this.lib.faceMatsSelected[key];
+      } else if (isSameTileHi) {
+        slot.parts.ivoryMesh.material = this.lib.ivoryBodyHighlightMat;
+        slot.parts.jadeMesh.material = this.lib.jadeBackCapMat;
+        slot.parts.faceMesh.material = this.lib.faceMatsHighlight[key];
       } else if (slot.isRiichiCand) {
         slot.parts.ivoryMesh.material = this.lib.ivoryBodyRiichiMat;
         slot.parts.jadeMesh.material = this.lib.jadeBackCapMat;
@@ -964,6 +1605,7 @@ export class MahjongScene3D {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.renderer.render(this.scene, this.camera);
   }
 
   private allocTableTile(
@@ -982,9 +1624,18 @@ export class MahjongScene3D {
     if (faceUp && tile) {
       const key = tile.id + (tile.isRed ? 'r' : '');
       const isHi = highlightable && this.highlightTileId === tile.id;
+      tp.ivoryMesh.material = isHi ? this.lib.ivoryBodyHighlightMat : this.lib.ivoryBodyMat;
       tp.faceMesh.material = isHi ? this.lib.faceMatsHighlight[key] : this.lib.faceMats[key];
       tp.faceMesh.visible = true;
+      if (highlightable) {
+        tp.ivoryMesh.userData.tableTileId = tile.id;
+        this.highlightableTableMeshes.push(tp.ivoryMesh);
+      } else {
+        tp.ivoryMesh.userData.tableTileId = -1;
+      }
     } else {
+      tp.ivoryMesh.material = this.lib.ivoryBodyMat;
+      tp.ivoryMesh.userData.tableTileId = -1;
       tp.faceMesh.visible = false;
     }
 
@@ -1016,11 +1667,11 @@ export class MahjongScene3D {
       const tp = this.pool[i];
       if (!tp.faceUp || !tp.highlightable || tp.tileId < 0) continue;
       const key = tp.tileId + (tp.isRed ? 'r' : '');
-      tp.faceMesh.material =
-        tp.tileId === this.highlightTileId
-          ? this.lib.faceMatsHighlight[key]
-          : this.lib.faceMats[key];
+      const isHi = tp.tileId === this.highlightTileId;
+      tp.ivoryMesh.material = isHi ? this.lib.ivoryBodyHighlightMat : this.lib.ivoryBodyMat;
+      tp.faceMesh.material = isHi ? this.lib.faceMatsHighlight[key] : this.lib.faceMats[key];
     }
+    this.refreshHumanSlotFlags();
   }
 
   public getRiverSlotTransform(
@@ -1060,6 +1711,7 @@ export class MahjongScene3D {
     if (extra && extra.event === 'round_start') {
       this.openAllHands = false;
       this.hoveredSlotIdx = -1;
+      this.hoveredTableTileId = -1;
     } else if (extra && extra.event === 'round_end') {
       this.openAllHands = true;
     }
@@ -1069,14 +1721,23 @@ export class MahjongScene3D {
       this.pool[i].shadowMesh.visible = false;
     }
     this.poolCursor = 0;
+    this.highlightableTableMeshes.length = 0;
     this.latestMarker.visible = false;
 
     updateCenterHubCanvas(this.hubCanvas, st);
     this.hubTexture.needsUpdate = true;
 
-    // 1. Riichi sticks
+    // 1. Riichi sticks + subtle persistent Riichi table aura
+    let anyRiichi = false;
     for (let rs = 0; rs < 4; rs++) {
-      this.riichiSticks[rs].visible = !!st.players[rs].isRiichi;
+      const isR = !!st.players[rs].isRiichi;
+      this.riichiSticks[rs].visible = isR;
+      if (isR) anyRiichi = true;
+    }
+    this.anySeatRiichi = anyRiichi;
+    if (this.riichiAuraMesh && !anyRiichi) {
+      this.riichiAuraMesh.visible = false;
+      this.riichiAuraMat.opacity = 0;
     }
 
     // 2. 2-tier Sculpted Rounded Walls (136 deterministic slots)
@@ -1164,7 +1825,7 @@ export class MahjongScene3D {
     }
 
     // 4. Player's OWN 3D Sculpted Hand (seat 0)
-    this.syncHumanHandSlots(st.players[0]);
+    this.syncHumanHandSlots(st.players[0], extra?.event === 'round_start');
 
     if (!this.hasRenderedOnce) {
       this.hasRenderedOnce = true;
@@ -1172,7 +1833,7 @@ export class MahjongScene3D {
     }
   }
 
-  private syncHumanHandSlots(human: Player): void {
+  private syncHumanHandSlots(human: Player, isRoundStart = false): void {
     const { standing: standingTiles, drawn: drawnTile } = splitPlayerHand(human);
 
     const ordered: Array<{ tile: Tile; isDrawn: boolean }> = standingTiles.map((t) => ({
@@ -1187,6 +1848,8 @@ export class MahjongScene3D {
     const totalW = Math.max(0, (count - 1) * step + tsumoGap);
     const meldShiftX = human.melds.length > 0 ? -Math.min(human.melds.length * 0.75, 2.1) : 0;
     const startX = -totalW * 0.5 + meldShiftX;
+
+    let playHumanDrawCue = false;
 
     for (let i = 0; i < this.humanSlots.length; i++) {
       const slot = this.humanSlots[i];
@@ -1218,10 +1881,15 @@ export class MahjongScene3D {
       slot.hitbox.position.set(bx, HAND_BASE_Y + 0.05, HAND_BASE_Z);
       slot.shadow.position.set(bx + 0.03, 0.122, HAND_BASE_Z + 0.08);
 
-      if (isNewTile && item.isDrawn) {
+      if (isRoundStart && this.mode === 'playing') {
+        slot.curY = HAND_BASE_Y - 0.34 - i * 0.032;
+        slot.curZ = HAND_BASE_Z + 0.18;
+        slot.curRotX = HAND_BASE_ROT_X + 0.32;
+      } else if (isNewTile && item.isDrawn) {
         slot.curY = HAND_BASE_Y + 0.52;
         slot.curZ = HAND_BASE_Z - 0.12;
         slot.curRotX = HAND_BASE_ROT_X - 0.14;
+        if (this.mode === 'playing') playHumanDrawCue = true;
       } else if (isNewTile) {
         slot.curY = HAND_BASE_Y;
         slot.curZ = HAND_BASE_Z;
@@ -1230,6 +1898,10 @@ export class MahjongScene3D {
 
       slot.parts.group.position.set(bx, slot.curY, slot.curZ);
       slot.parts.group.rotation.set(slot.curRotX, 0, 0);
+    }
+
+    if (playHumanDrawCue) {
+      audio.playDraw();
     }
 
     this.refreshHumanSlotFlags();
@@ -1327,18 +1999,57 @@ export class MahjongScene3D {
   public animateEvent(event: VisualEvent, signal: AbortSignal | null): Promise<void> {
     if (!this.enabled || !event) return Promise.resolve();
     if (signal && signal.aborted) return Promise.resolve();
+    const reduced = detectReducedMotion();
 
     if (event.type === 'discard' && this.lastState) {
       return this.animateDiscard(event, signal);
     }
+    if (event.type === 'riichi_declare') {
+      audio.playRiichiDeclare(!!event.isDoubleRiichi);
+      this.triggerCutInVfx('riichi_declare', event.seat, {
+        isDoubleRiichi: event.isDoubleRiichi,
+        reducedMotion: reduced,
+      });
+      // Stage 1 brief declaration beat before sideways tile flies out; cut-in stays non-blocking
+      const beatMs = reduced ? 240 : this.tempo === 'fast' ? 210 : 340;
+      return this.waitMs(beatMs, signal);
+    }
     if (event.type === 'riichi') {
       audio.playRiichi();
-      return this.animateRiichiStick(event.seat, signal);
+      this.anySeatRiichi = true;
+      this.triggerCutInVfx('riichi_confirm', event.seat, {
+        isDoubleRiichi: event.isDoubleRiichi,
+        reducedMotion: reduced,
+      });
+      const stickP = this.animateRiichiStick(event.seat, signal);
+      const confirmMs = Math.max(
+        260,
+        resolveCutInDurationMs('riichi', this.tempo, reduced) - (reduced ? 240 : this.tempo === 'fast' ? 210 : 340),
+      );
+      return Promise.all([stickP, this.waitMs(confirmMs, signal)]).then(() => undefined);
     }
     if (event.type === 'call_banner') {
-      if (event.label === 'ロン' || event.label === 'ツモ') audio.playWin();
-      else audio.playCall();
-      return this.waitMs(260, signal);
+      const isRon = event.label === 'ロン';
+      const isTsumo = event.label === 'ツモ';
+      const isWin = isRon || isTsumo;
+      if (isWin) {
+        const winSeats = event.seats && event.seats.length > 0 ? event.seats : [event.seat];
+        const isDealIn =
+          isRon &&
+          !winSeats.includes(0) &&
+          this.lastState?.lastDiscard?.seat === 0;
+        audio.playWinImpact(isRon ? 'ron' : 'tsumo', isDealIn);
+        this.triggerCutInVfx(isRon ? 'ron' : 'tsumo', event.seat, {
+          isDealIn,
+          reducedMotion: reduced,
+        });
+        const phase1Ms = resolveCutInDurationMs(isRon ? 'ron' : 'tsumo', this.tempo, reduced);
+        return this.waitMs(phase1Ms, signal);
+      }
+      audio.playCall();
+      this.triggerCutInVfx('call', event.seat, { reducedMotion: reduced });
+      const callMs = resolveCutInDurationMs('call', this.tempo, reduced);
+      return this.waitMs(callMs, signal);
     }
     return Promise.resolve();
   }
@@ -1435,7 +2146,7 @@ export class MahjongScene3D {
     this.proxyParts.group.visible = true;
     this.hiddenRiverKey = `${seat}:${discardIndex}`;
 
-    const dur = 190;
+    const dur = this.tempo === 'fast' ? 128 : 186;
     return new Promise((resolve) => {
       const tween: ActiveTween = { cancelled: false, resolve };
       this.activeTweens.push(tween);
@@ -1539,11 +2250,153 @@ export class MahjongScene3D {
     this.camLookCurrent.z = THREE.MathUtils.damp(this.camLookCurrent.z, look.z, camLambda, dt);
 
     this.camera.position.copy(this.camPosCurrent);
-    this.camera.lookAt(this.camLookCurrent);
+    if (this.camPunchDur > 0 && this.camPunchAge < this.camPunchDur) {
+      this.camPunchAge += dt;
+      const u = Math.min(this.camPunchAge / this.camPunchDur, 1);
+      if (u >= 1) {
+        // Strict restoration to base camera pose with zero accumulated drift
+        this.camPunchDur = 0;
+        this.camPunchStrength = 0;
+        this.camera.position.copy(this.camPosCurrent);
+        this.camera.lookAt(this.camLookCurrent);
+      } else {
+        const decay = (1 - u) * (1 - u);
+        const zoomBell = Math.sin(u * Math.PI) * this.camPunchStrength * 1.1;
+        const shakeX = Math.sin(u * Math.PI * 7.5) * this.camPunchStrength * 0.24 * decay;
+        const shakeY = Math.cos(u * Math.PI * 6.0) * this.camPunchStrength * 0.16 * decay;
+        _vfxDir.subVectors(this.camLookCurrent, this.camPosCurrent).normalize();
+        this.camera.position.addScaledVector(_vfxDir, zoomBell);
+        this.camera.position.x += shakeX;
+        this.camera.position.y += shakeY;
+        this.camera.lookAt(this.camLookCurrent);
+      }
+    } else {
+      this.camera.lookAt(this.camLookCurrent);
+    }
 
     if (this.latestMarker.visible) {
       this.latestMarker.position.y = 0.84 + Math.sin(now * 0.006) * 0.08;
       this.latestMarker.rotation.y = now * 0.0025;
+    }
+
+    // Inner shockwave ring
+    if (this.impactRing && this.impactRing.visible) {
+      this.impactRingAge += dt;
+      const u = Math.min(this.impactRingAge / this.impactRingDuration, 1);
+      if (u >= 1) {
+        this.impactRing.visible = false;
+        this.impactRingMat.opacity = 0;
+      } else {
+        const eased = 1 - Math.pow(1 - u, 3);
+        this.impactRing.scale.setScalar(1.1 + eased * this.impactRingMaxScale);
+        this.impactRingMat.opacity = (1 - u) * 0.62;
+      }
+    }
+
+    // Outer secondary shockwave ring
+    if (this.impactRingOuter && this.impactRingOuter.visible) {
+      this.impactRingOuterAge += dt;
+      const u = Math.min(this.impactRingOuterAge / this.impactRingOuterDuration, 1);
+      if (u >= 1) {
+        this.impactRingOuter.visible = false;
+        this.impactRingOuterMat.opacity = 0;
+      } else {
+        const eased = 1 - Math.pow(1 - u, 2.5);
+        this.impactRingOuter.scale.setScalar(1.3 + eased * this.impactRingOuterMaxScale);
+        this.impactRingOuterMat.opacity = (1 - u) * 0.42;
+      }
+    }
+
+    // Additive felt radial glow flash
+    if (this.feltGlowMesh && this.feltGlowMesh.visible) {
+      this.feltGlowAge += dt;
+      const u = Math.min(this.feltGlowAge / this.feltGlowDur, 1);
+      if (u >= 1) {
+        this.feltGlowMesh.visible = false;
+        this.feltGlowMat.opacity = 0;
+      } else {
+        const env = u < 0.16 ? u / 0.16 : Math.pow(1 - (u - 0.16) / 0.84, 1.8);
+        this.feltGlowMat.opacity = env * this.feltGlowPeakOpacity;
+        this.feltGlowMesh.scale.setScalar(0.85 + u * 0.55);
+      }
+    }
+
+    // Riichi tenbou light trail ribbon
+    if (this.riichiTrailMesh && this.riichiTrailMesh.visible) {
+      this.riichiTrailAge += dt;
+      const u = Math.min(this.riichiTrailAge / this.riichiTrailDur, 1);
+      if (u >= 1) {
+        this.riichiTrailMesh.visible = false;
+        this.riichiTrailMat.opacity = 0;
+      } else {
+        const env = u < 0.2 ? u / 0.2 : Math.pow(1 - (u - 0.2) / 0.8, 1.5);
+        this.riichiTrailMat.opacity = env * 0.68;
+      }
+    }
+
+    // Subtle persistent Riichi table aura around center compass
+    if (this.riichiAuraMesh) {
+      if (this.anySeatRiichi && this.mode === 'playing') {
+        this.riichiAuraMesh.visible = true;
+        const pulse = 0.5 + 0.5 * Math.sin(now * 0.0036);
+        this.riichiAuraMat.opacity = 0.13 + pulse * 0.11;
+      } else if (this.riichiAuraMesh.visible) {
+        this.riichiAuraMesh.visible = false;
+        this.riichiAuraMat.opacity = 0;
+      }
+    }
+
+    // Gold-leaf InstancedMesh particles (zero per-frame allocations)
+    if (this.leafMesh && this.leafMesh.visible && this.activeLeafCount > 0) {
+      let alive = 0;
+      for (let i = 0; i < VFX_PARTICLE_POOL_SIZE; i++) {
+        const age = this.leafAge[i];
+        const life = this.leafLife[i];
+        if (age >= life) {
+          _vfxDummy.position.set(0, -10, 0);
+          _vfxDummy.scale.setScalar(0);
+          _vfxDummy.updateMatrix();
+          this.leafMesh.setMatrixAt(i, _vfxDummy.matrix);
+          continue;
+        }
+        const nextAge = age + dt;
+        this.leafAge[i] = nextAge;
+        const u = Math.min(nextAge / life, 1);
+        if (u >= 1) {
+          _vfxDummy.position.set(0, -10, 0);
+          _vfxDummy.scale.setScalar(0);
+          _vfxDummy.updateMatrix();
+          this.leafMesh.setMatrixAt(i, _vfxDummy.matrix);
+          continue;
+        }
+        alive++;
+        const i3 = i * 3;
+        // Flutter drag + gentle upward lift tapering into graceful drift
+        const drag = Math.exp(-2.1 * dt);
+        this.leafVel[i3] *= drag;
+        this.leafVel[i3 + 2] *= drag;
+        this.leafVel[i3 + 1] = this.leafVel[i3 + 1] * drag - 2.6 * dt;
+
+        this.leafPos[i3] += this.leafVel[i3] * dt;
+        this.leafPos[i3 + 1] = Math.max(0.05, this.leafPos[i3 + 1] + this.leafVel[i3 + 1] * dt);
+        this.leafPos[i3 + 2] += this.leafVel[i3 + 2] * dt;
+
+        this.leafRot[i3] += this.leafSpin[i3] * dt;
+        this.leafRot[i3 + 1] += this.leafSpin[i3 + 1] * dt;
+        this.leafRot[i3 + 2] += this.leafSpin[i3 + 2] * dt;
+
+        const fadeScale = (u < 0.14 ? u / 0.14 : 1 - Math.pow((u - 0.14) / 0.86, 2)) * this.leafScale[i];
+        _vfxDummy.position.set(this.leafPos[i3], this.leafPos[i3 + 1], this.leafPos[i3 + 2]);
+        _vfxDummy.rotation.set(this.leafRot[i3], this.leafRot[i3 + 1], this.leafRot[i3 + 2]);
+        _vfxDummy.scale.setScalar(Math.max(0.001, fadeScale));
+        _vfxDummy.updateMatrix();
+        this.leafMesh.setMatrixAt(i, _vfxDummy.matrix);
+      }
+      this.leafMesh.instanceMatrix.needsUpdate = true;
+      if (alive === 0) {
+        this.activeLeafCount = 0;
+        this.leafMesh.visible = false;
+      }
     }
 
     // Smoothly damp each 3D tile in the player's own hand + linked contact shadow softness

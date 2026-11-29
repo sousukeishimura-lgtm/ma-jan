@@ -7,6 +7,7 @@ import {
   calcShanten,
   createGameState,
   getDoraIndicators,
+  getRoundLabel,
   getWaitingTiles,
   idToLabel,
   isDiscardFuriten,
@@ -23,6 +24,8 @@ import {
   RecommendationResult,
   SelfAction,
   SourceWorldPos,
+  WaitPopupInfo,
+  computeWaitDetails,
   evaluateDiscardFeedback,
   getVisibleCounts,
   recommendDiscard,
@@ -31,11 +34,15 @@ import {
   GameEngine,
   HumanPromptPayload,
   LocalStats,
+  MatchTempo,
   RenderExtra,
   VisualEvent,
   audio,
+  getTempoDelayMs,
+  loadPrefs,
   loadStats,
   recordGameStats,
+  savePrefs,
 } from './mahjong/runtime';
 import {
   CameraPreset,
@@ -50,34 +57,68 @@ import {
   StatsModal,
   WinCinematicOverlay,
 } from './components/GameOverlays';
+import {
+  CutInEvent,
+  CutInKind,
+  DebugWinScenarioKey,
+  buildCutInEvent,
+  createDebugWinResult,
+  detectReducedMotion,
+  nextVfxEventId,
+  resolveCutInDurationMs,
+} from './mahjong/vfx';
 import { RulesModal } from './components/RulesModal';
 import { PracticeModeModal } from './components/PracticeModal';
 
 type AppScreenState = 'title' | 'playing' | 'paused' | 'gameover';
 
+interface MjVfxDebugApi {
+  triggerCutIn: (
+    kind: 'riichi' | 'double_riichi' | 'ron' | 'multi_ron' | 'tsumo' | 'call',
+    seat?: number,
+    holdMs?: number,
+  ) => void;
+  triggerWin: (scenario: DebugWinScenarioKey, options?: { riichi?: boolean }) => void;
+  clear: () => void;
+}
+
+declare global {
+  interface Window {
+    __mjVfxDebug?: MjVfxDebugApi;
+  }
+}
+
 const CAMERA_ORDER: CameraPreset[] = ['standard', 'closeup', 'overhead'];
 
-function computeAssistTooltip(st: GameState, tile: Tile, assistOn: boolean): string {
+function computeHoverFeedback(
+  st: GameState,
+  tile: Tile,
+  assistOn: boolean,
+  simulateRiichi: boolean,
+): { waitPopup: WaitPopupInfo | null; tooltipText: string } {
   const player = st.players[0];
   const subHand = player.hand.filter((t) => t.uid !== tile.uid);
-  if (subHand.length !== 13 - 3 * player.melds.length) return '';
-
-  const isDoraTile = isTileDora(tile, getDoraIndicators(st));
-  const doraTag = tile.isRed ? ' [赤ドラ]' : isDoraTile ? ' [ドラ]' : '';
-
-  const waits = getWaitingTiles(subHand, player.melds);
-  if (waits.length > 0) {
-    const vis = getVisibleCounts(st, 0);
-    const parts = waits.map((wid) => {
-      const rem = Math.max(0, 4 - vis[wid]);
-      return `${idToLabel(wid)}(残${rem})`;
-    });
-    return `${tileToLabel(tile)}${doraTag} 切りで聴牌！ 待ち: ${parts.join('・')}`;
+  if (subHand.length !== 13 - 3 * player.melds.length) {
+    return { waitPopup: null, tooltipText: '' };
   }
 
-  if (!assistOn) return '';
+  const waitPopup = computeWaitDetails(st, 0, subHand, {
+    mode: 'discard_preview',
+    discardTile: tile,
+    simulateRiichi,
+  });
+  if (waitPopup) {
+    return { waitPopup, tooltipText: '' };
+  }
+
+  if (!assistOn) return { waitPopup: null, tooltipText: '' };
+  const isDoraTile = isTileDora(tile, getDoraIndicators(st));
+  const doraTag = tile.isRed ? ' [赤ドラ]' : isDoraTile ? ' [ドラ]' : '';
   const sh = calcShanten(toCounts(subHand), player.melds.length);
-  return `${tileToLabel(tile)}${doraTag} · 切ると ${sh}向聴（あと${sh}手で聴牌）`;
+  return {
+    waitPopup: null,
+    tooltipText: `${tileToLabel(tile)}${doraTag} · 切ると ${sh}向聴（あと${sh}手で聴牌）`,
+  };
 }
 
 export default function App() {
@@ -96,9 +137,19 @@ export default function App() {
 
   const [gameState, setGameState] = useState<GameState | null>(null);
   const [renderTick, setRenderTick] = useState(0);
-  const [statusText, setStatusText] = useState('対局準備中');
   const [waitTooltipText, setWaitTooltipText] = useState('');
-  const [callBanner, setCallBanner] = useState<string | null>(null);
+  const [hoverWaitPopup, setHoverWaitPopup] = useState<WaitPopupInfo | null>(null);
+  const [hoveredTableTile, setHoveredTableTile] = useState<{
+    tileId: number;
+    visibleCount: number;
+    remaining: number;
+  } | null>(null);
+  const [scoreDisplayMode, setScoreDisplayMode] = useState<'absolute' | 'diff'>('absolute');
+  const [cutInEvent, setCutInEvent] = useState<CutInEvent | null>(null);
+  const cutInTimerRef = useRef<number | null>(null);
+  const activeCutInIdRef = useRef<number>(0);
+  const [roundSplash, setRoundSplash] = useState<{ label: string; sub: string } | null>(null);
+  const roundSplashTimerRef = useRef<number | null>(null);
 
   const [activePrompt, setActivePrompt] = useState<HumanPromptPayload | null>(null);
   const activePromptRef = useRef<HumanPromptPayload | null>(null);
@@ -122,8 +173,10 @@ export default function App() {
   } | null>(null);
 
   const [winCinematic, setWinCinematic] = useState<{
+    id: number;
     state: GameState;
     result: RoundResult & { type: 'win' };
+    unifiedSingleWin: boolean;
     resolve: () => void;
   } | null>(null);
 
@@ -146,13 +199,19 @@ export default function App() {
   });
   const [stats, setStats] = useState<LocalStats>(() => loadStats());
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('standard');
-  const [muted, setMuted] = useState(false);
 
-  const [assistEnabled, setAssistEnabled] = useState(true);
+  const initialPrefs = useRef(loadPrefs());
+  const [volume, setVolume] = useState<number>(initialPrefs.current.volume);
+  const [muted, setMuted] = useState<boolean>(initialPrefs.current.muted);
+  const [tempo, setTempo] = useState<MatchTempo>(initialPrefs.current.tempo);
+  const tempoRef = useRef<MatchTempo>(initialPrefs.current.tempo);
+
+  // Standard matches start clean (Assist OFF by default); Practice matches enable Assist ON
+  const [assistEnabled, setAssistEnabled] = useState(false);
   const [noCall, setNoCall] = useState(false);
   const [autoTsumogiri, setAutoTsumogiri] = useState(false);
   const [twoClick, setTwoClick] = useState(false);
-  const assistEnabledRef = useRef(true);
+  const assistEnabledRef = useRef(false);
   const noCallRef = useRef(false);
   const autoTsumogiriRef = useRef(false);
   const twoClickRef = useRef(false);
@@ -206,6 +265,12 @@ export default function App() {
   useEffect(() => {
     twoClickRef.current = twoClick;
   }, [twoClick]);
+
+  useEffect(() => {
+    tempoRef.current = tempo;
+    audio.setVolume(volume);
+    audio.setMuted(muted);
+  }, [volume, muted, tempo]);
 
   // Push current human hand interaction state to the 3D scene
   const syncInteractionTo3D = useCallback(() => {
@@ -273,6 +338,8 @@ export default function App() {
       setRiichiSelectMode(false);
       setSubChoices(null);
       setWaitTooltipText('');
+      setHoverWaitPopup(null);
+      setHoveredTableTile(null);
       setRecommendation(null);
       sceneRef.current?.setHighlightTileId(-1);
       syncInteractionTo3D();
@@ -286,6 +353,7 @@ export default function App() {
     const prompt = activePromptRef.current;
     if (!tile || !st || prompt?.type !== 'self') {
       setWaitTooltipText('');
+      setHoverWaitPopup(null);
       return;
     }
     const pool = riichiSelectRef.current
@@ -293,10 +361,28 @@ export default function App() {
       : prompt.legal.discards;
     const isAllowed = pool.some((t) => t.uid === tile.uid);
     if (isAllowed) {
-      setWaitTooltipText(computeAssistTooltip(st, tile, assistEnabledRef.current));
+      const fb = computeHoverFeedback(st, tile, assistEnabledRef.current, riichiSelectRef.current);
+      setHoverWaitPopup(fb.waitPopup);
+      setWaitTooltipText(fb.tooltipText);
     } else {
+      setHoverWaitPopup(null);
       setWaitTooltipText('');
     }
+  }, []);
+
+  const handle3DTableTileHover = useCallback((tileId: number | null) => {
+    const st = stateRef.current;
+    if (tileId === null || tileId < 0 || !st || screenRef.current !== 'playing') {
+      setHoveredTableTile(null);
+      return;
+    }
+    const vis = getVisibleCounts(st, 0);
+    const visibleCount = vis[tileId];
+    setHoveredTableTile({
+      tileId,
+      visibleCount,
+      remaining: Math.max(0, 4 - visibleCount),
+    });
   }, []);
 
   const handle3DTileClick = useCallback(
@@ -313,7 +399,9 @@ export default function App() {
 
       if (twoClickRef.current && selectedUidRef.current !== tile.uid) {
         selectedUidRef.current = tile.uid;
-        setWaitTooltipText(computeAssistTooltip(st, tile, assistEnabledRef.current));
+        const fb = computeHoverFeedback(st, tile, assistEnabledRef.current, riichiSelectRef.current);
+        setHoverWaitPopup(fb.waitPopup);
+        setWaitTooltipText(fb.tooltipText);
         syncInteractionTo3D();
         return;
       }
@@ -329,16 +417,34 @@ export default function App() {
 
   // Store latest pointer handlers in refs so Three.js mounts strictly once
   const hoverCbRef = useRef(handle3DTileHover);
+  const hoverTableCbRef = useRef(handle3DTableTileHover);
   const clickCbRef = useRef(handle3DTileClick);
   hoverCbRef.current = handle3DTileHover;
+  hoverTableCbRef.current = handle3DTableTileHover;
   clickCbRef.current = handle3DTileClick;
+
+  const resetAllVfx = useCallback(() => {
+    if (cutInTimerRef.current !== null) {
+      window.clearTimeout(cutInTimerRef.current);
+      cutInTimerRef.current = null;
+    }
+    if (roundSplashTimerRef.current !== null) {
+      window.clearTimeout(roundSplashTimerRef.current);
+      roundSplashTimerRef.current = null;
+    }
+    activeCutInIdRef.current = 0;
+    setCutInEvent(null);
+    setRoundSplash(null);
+    sceneRef.current?.resetAllVfx();
+    audio.stopCinematicSfx();
+  }, []);
 
   const startNewGame = useCallback(
     (opts?: { practice?: boolean; practiceMode?: GameMode; practiceAiLevel?: number }) => {
       if (engineRef.current) {
         engineRef.current.stop();
       }
-      sceneRef.current?.cancelAnimations();
+      resetAllVfx();
 
       const practice = opts?.practice ?? false;
       const runMode = opts?.practiceMode ?? modeRef.current;
@@ -359,16 +465,15 @@ export default function App() {
         goodCount: 0,
         totalUkeireLoss: 0,
       });
-      if (practice) {
-        setAssistEnabled(true);
-        assistEnabledRef.current = true;
-      }
+      setAssistEnabled(practice);
+      assistEnabledRef.current = practice;
 
       setActivePrompt(null);
       setRiichiSelectMode(false);
       setSubChoices(null);
       setWaitTooltipText('');
-      setCallBanner(null);
+      setHoverWaitPopup(null);
+      setHoveredTableTile(null);
       setRoundResultModal(null);
       setWinCinematic(null);
       setRecommendation(null);
@@ -385,144 +490,218 @@ export default function App() {
         aiLevel: runAiLevel,
         names: ['あなた', 'CPU 南', 'CPU 西', 'CPU 北'],
       });
-    stateRef.current = st;
-    setGameState(st);
-    setScreen('playing');
-    screenRef.current = 'playing';
-    document.body.dataset.state = 'playing';
-    sceneRef.current?.setMode('playing');
+      stateRef.current = st;
+      setGameState(st);
+      setScreen('playing');
+      screenRef.current = 'playing';
+      document.body.dataset.state = 'playing';
+      sceneRef.current?.setMode('playing');
+      sceneRef.current?.setTempo(tempoRef.current);
 
-    const engine = new GameEngine(st, {
-      cpuDelayMs: 220,
-      isNoCallMode: () => noCallRef.current,
-      isAutoTsumogiri: () => autoTsumogiriRef.current,
-      isPaused: () => screenRef.current === 'paused',
-      onRender: (curState: GameState, extra: RenderExtra) => {
-        stateRef.current = curState;
-        sceneRef.current?.syncState(curState, extra);
-        syncInteractionTo3D();
+      const engine = new GameEngine(st, {
+        cpuDelayMs: getTempoDelayMs(tempoRef.current),
+        isNoCallMode: () => noCallRef.current,
+        isAutoTsumogiri: () => autoTsumogiriRef.current,
+        isPaused: () => screenRef.current === 'paused',
+        onRender: (curState: GameState, extra: RenderExtra) => {
+          stateRef.current = curState;
+          sceneRef.current?.syncState(curState, extra);
+          syncInteractionTo3D();
 
-        if (!activePromptRef.current && extra.event) {
-          const ev = extra.event;
-          if (
-            ev === 'pon' ||
-            ev === 'chi' ||
-            ev === 'minkan' ||
-            ev === 'ankan' ||
-            ev === 'kakan'
-          ) {
-            const labels: Record<string, string> = {
-              pon: 'ポン',
-              chi: 'チー',
-              minkan: '大明槓',
-              ankan: '暗槓',
-              kakan: '加槓',
-            };
-            if (typeof extra.seat === 'number') {
-              setStatusText(`${curState.players[extra.seat].name} が ${labels[ev]}`);
+          if (extra.event === 'round_start') {
+            audio.playRoundStart();
+            if (roundSplashTimerRef.current !== null) {
+              window.clearTimeout(roundSplashTimerRef.current);
             }
-          } else if (ev === 'riichi_confirmed' && typeof extra.seat === 'number') {
-            setStatusText(`${curState.players[extra.seat].name} が リーチ`);
-          } else if (ev === 'draw' && typeof extra.seat === 'number') {
-            setStatusText(`${curState.players[extra.seat].name} の手番`);
-          } else if (ev === 'round_start') {
-            setStatusText('対局中');
+            setRoundSplash({
+              label: getRoundLabel(curState),
+              sub: `${curState.honba}本場 · 供託 ${curState.riichiSticks}`,
+            });
+            roundSplashTimerRef.current = window.setTimeout(() => {
+              setRoundSplash(null);
+              roundSplashTimerRef.current = null;
+            }, 980);
           }
-        }
-        setRenderTick((t) => t + 1);
-      },
-      onAnimate: async (event: VisualEvent, signal: AbortSignal | null) => {
-        if (event.type === 'call_banner') {
-          setCallBanner(event.label);
+          setRenderTick((t) => t + 1);
+        },
+        onAnimate: async (event: VisualEvent, signal: AbortSignal | null) => {
+          const reduced = detectReducedMotion();
+          const playerNames = (stateRef.current?.players ?? st.players).map((p) => p.name);
+          const waitFallback = (ms: number) =>
+            new Promise<void>((resolve) => {
+              if (signal?.aborted) {
+                resolve();
+                return;
+              }
+              const t = window.setTimeout(resolve, ms);
+              signal?.addEventListener(
+                'abort',
+                () => {
+                  window.clearTimeout(t);
+                  resolve();
+                },
+                { once: true },
+              );
+            });
+
+          if (event.type === 'riichi_declare') {
+            if (cutInTimerRef.current !== null) {
+              window.clearTimeout(cutInTimerRef.current);
+              cutInTimerRef.current = null;
+            }
+            const ev = buildCutInEvent({
+              kind: 'riichi',
+              label: 'リーチ',
+              seat: event.seat,
+              playerNames,
+              tempo: tempoRef.current,
+              reducedMotion: reduced,
+              isDoubleRiichi: event.isDoubleRiichi,
+            });
+            activeCutInIdRef.current = ev.id;
+            setCutInEvent(ev);
+            cutInTimerRef.current = window.setTimeout(() => {
+              if (activeCutInIdRef.current === ev.id) {
+                setCutInEvent(null);
+              }
+              cutInTimerRef.current = null;
+            }, ev.durationMs);
+
+            if (sceneRef.current?.enabled) {
+              await sceneRef.current.animateEvent(event, signal);
+            } else {
+              audio.playRiichiDeclare(!!event.isDoubleRiichi);
+              await waitFallback(reduced ? 240 : tempoRef.current === 'fast' ? 210 : 340);
+            }
+            return;
+          }
+
+          if (event.type === 'call_banner') {
+            if (cutInTimerRef.current !== null) {
+              window.clearTimeout(cutInTimerRef.current);
+              cutInTimerRef.current = null;
+            }
+            const kind: CutInKind =
+              event.label === 'ロン' ? 'ron' : event.label === 'ツモ' ? 'tsumo' : 'call';
+            const ev = buildCutInEvent({
+              kind,
+              label: event.label,
+              seat: event.seat,
+              seats: event.seats,
+              playerNames,
+              tempo: tempoRef.current,
+              reducedMotion: reduced,
+            });
+            activeCutInIdRef.current = ev.id;
+            setCutInEvent(ev);
+
+            if (sceneRef.current?.enabled) {
+              await sceneRef.current.animateEvent(event, signal);
+            } else {
+              if (kind === 'ron' || kind === 'tsumo') {
+                const winSeats = event.seats && event.seats.length > 0 ? event.seats : [event.seat];
+                const isDealIn =
+                  kind === 'ron' &&
+                  !winSeats.includes(0) &&
+                  stateRef.current?.lastDiscard?.seat === 0;
+                audio.playWinImpact(kind, isDealIn);
+              } else {
+                audio.playCall();
+              }
+              await waitFallback(resolveCutInDurationMs(kind, tempoRef.current, reduced));
+            }
+            if (activeCutInIdRef.current === ev.id) {
+              setCutInEvent(null);
+            }
+            return;
+          }
+
           if (sceneRef.current?.enabled) {
             await sceneRef.current.animateEvent(event, signal);
-          } else {
-            if (event.label === 'ロン' || event.label === 'ツモ') audio.playWin();
-            else audio.playCall();
+          } else if (event.type === 'discard') {
+            audio.playDiscard();
+          } else if (event.type === 'riichi') {
+            audio.playRiichi();
           }
-          setCallBanner(null);
-          return;
-        }
-        if (sceneRef.current?.enabled) {
-          await sceneRef.current.animateEvent(event, signal);
-        } else if (event.type === 'discard') {
-          audio.playDiscard();
-        } else if (event.type === 'riichi') {
-          audio.playRiichi();
-        }
-      },
-      onCancelAnimations: () => {
-        sceneRef.current?.cancelAnimations();
-        setCallBanner(null);
-      },
-      onHumanPrompt: (
-        curState: GameState,
-        prompt: HumanPromptPayload,
-        resolve: (action: SelfAction | ClaimAction) => void,
-      ) => {
-        stateRef.current = curState;
-        activePromptRef.current = prompt;
-        promptResolveRef.current = resolve;
-        riichiSelectRef.current = false;
-        selectedUidRef.current = -1;
-        focusedIndexRef.current = -1;
+        },
+        onCancelAnimations: () => {
+          resetAllVfx();
+        },
+        onHumanPrompt: (
+          curState: GameState,
+          prompt: HumanPromptPayload,
+          resolve: (action: SelfAction | ClaimAction) => void,
+        ) => {
+          stateRef.current = curState;
+          activePromptRef.current = prompt;
+          promptResolveRef.current = resolve;
+          riichiSelectRef.current = false;
+          selectedUidRef.current = -1;
+          focusedIndexRef.current = -1;
 
-        setActivePrompt(prompt);
-        setRiichiSelectMode(false);
-        setSubChoices(null);
+          setActivePrompt(prompt);
+          setRiichiSelectMode(false);
+          setSubChoices(null);
 
-        if (prompt.type === 'self') {
-          setStatusText('あなたの手番：立体手牌をクリックして打牌');
-          if (assistEnabledRef.current) {
-            const rec = recommendDiscard(curState, 0, prompt.legal.discards);
-            recommendationRef.current = rec;
-            setRecommendation(rec);
+          if (prompt.type === 'self') {
+            if (assistEnabledRef.current) {
+              const rec = recommendDiscard(curState, 0, prompt.legal.discards);
+              recommendationRef.current = rec;
+              setRecommendation(rec);
+            } else {
+              recommendationRef.current = null;
+              setRecommendation(null);
+            }
           } else {
             recommendationRef.current = null;
             setRecommendation(null);
           }
-        } else {
-          setStatusText('鳴き・ロンの選択');
-          recommendationRef.current = null;
-          setRecommendation(null);
-        }
 
-        sceneRef.current?.syncState(curState, { prompt: prompt.type });
-        syncInteractionTo3D();
-        setRenderTick((t) => t + 1);
-      },
-      onRoundEnd: (curState: GameState, result: RoundResult) => {
-        return new Promise<void>((resolve) => {
-          if (result.type === 'win') {
-            setWinCinematic({
-              state: curState,
-              result,
-              resolve: () => {
-                setWinCinematic(null);
-                setRoundResultModal({ state: curState, result, resolve });
-              },
-            });
-          } else {
-            setRoundResultModal({ state: curState, result, resolve });
+          sceneRef.current?.syncState(curState, { prompt: prompt.type });
+          syncInteractionTo3D();
+          setRenderTick((t) => t + 1);
+        },
+        onRoundEnd: (curState: GameState, result: RoundResult) => {
+          return new Promise<void>((resolve) => {
+            if (result.type === 'win') {
+              const singleWin = result.winners.length === 1;
+              setWinCinematic({
+                id: nextVfxEventId(),
+                state: curState,
+                result,
+                unifiedSingleWin: singleWin,
+                resolve: () => {
+                  setWinCinematic(null);
+                  if (singleWin) {
+                    resolve();
+                  } else {
+                    setRoundResultModal({ state: curState, result, resolve });
+                  }
+                },
+              });
+            } else {
+              setRoundResultModal({ state: curState, result, resolve });
+            }
+          });
+        },
+        onGameEnd: (curState: GameState) => {
+          if (!isPracticeMatchRef.current) {
+            const updated = recordGameStats(curState);
+            setStats(updated);
           }
-        });
-      },
-      onGameEnd: (curState: GameState) => {
-        if (!isPracticeMatchRef.current) {
-          const updated = recordGameStats(curState);
-          setStats(updated);
-        }
-        setScreen('gameover');
-        screenRef.current = 'gameover';
-        document.body.dataset.state = 'gameover';
-      },
-    });
+          setScreen('gameover');
+          screenRef.current = 'gameover';
+          document.body.dataset.state = 'gameover';
+        },
+      });
 
-    engineRef.current = engine;
-    void engine.runGame().catch((err) => {
-      setStatusText(`エラー: ${err instanceof Error ? err.message : String(err)}`);
-    });
-  }, [syncInteractionTo3D]);
+      engineRef.current = engine;
+      void engine.runGame().catch(() => {
+        // engine aborted or terminated cleanly
+      });
+    },
+    [resetAllVfx, syncInteractionTo3D],
+  );
 
   // Mount Three.js scene ONCE
   useEffect(() => {
@@ -531,6 +710,7 @@ export default function App() {
 
     const scene = new MahjongScene3D(host, {
       onHoverTile: (tile) => hoverCbRef.current(tile),
+      onHoverTableTile: (tileId) => hoverTableCbRef.current(tileId),
       onClickTile: (tile, pos) => clickCbRef.current(tile, pos),
       onFallback: (reason) => setWebglError(reason),
     });
@@ -558,7 +738,99 @@ export default function App() {
       }, 20);
     }
 
+    if (params.get('vfxDebug') === '1') {
+      window.__mjVfxDebug = {
+        triggerCutIn: (kind, seat = 0, holdMs) => {
+          const curSt = stateRef.current;
+          const names = curSt ? curSt.players.map((p) => p.name) : ['あなた', 'CPU 南', 'CPU 西', 'CPU 北'];
+          const reduced = detectReducedMotion();
+          if (cutInTimerRef.current !== null) {
+            window.clearTimeout(cutInTimerRef.current);
+            cutInTimerRef.current = null;
+          }
+          const isRiichi = kind === 'riichi' || kind === 'double_riichi';
+          const isMultiRon = kind === 'multi_ron';
+          const cutKind: CutInKind = isRiichi
+            ? 'riichi'
+            : kind === 'ron' || isMultiRon
+              ? 'ron'
+              : kind === 'tsumo'
+                ? 'tsumo'
+                : 'call';
+          const label = isRiichi
+            ? 'リーチ'
+            : cutKind === 'ron'
+              ? 'ロン'
+              : cutKind === 'tsumo'
+                ? 'ツモ'
+                : 'ポン';
+          const ev = buildCutInEvent({
+            kind: cutKind,
+            label,
+            seat,
+            seats: isMultiRon ? [0, 1] : undefined,
+            playerNames: names,
+            tempo: tempoRef.current,
+            reducedMotion: reduced,
+            isDoubleRiichi: kind === 'double_riichi',
+          });
+          if (typeof holdMs === 'number' && holdMs > 0) {
+            ev.durationMs = holdMs;
+          }
+          activeCutInIdRef.current = ev.id;
+          setCutInEvent(ev);
+          sceneRef.current?.triggerCutInVfx(
+            cutKind === 'riichi' ? 'riichi_confirm' : cutKind,
+            seat,
+            {
+              isDoubleRiichi: kind === 'double_riichi',
+              isDealIn: cutKind === 'ron' && seat !== 0,
+              reducedMotion: reduced,
+            },
+          );
+          cutInTimerRef.current = window.setTimeout(() => {
+            if (activeCutInIdRef.current === ev.id) {
+              setCutInEvent(null);
+            }
+            cutInTimerRef.current = null;
+          }, ev.durationMs);
+        },
+        triggerWin: (scenario, options) => {
+          const baseSt = stateRef.current;
+          if (!baseSt) return;
+          const debugResult = createDebugWinResult(scenario, baseSt);
+          const clonedState: GameState = {
+            ...baseSt,
+            players: baseSt.players.map((p, idx) => ({
+              ...p,
+              isRiichi:
+                options?.riichi && debugResult.winners.some((w) => w.seat === idx)
+                  ? true
+                  : p.isRiichi,
+            })),
+          };
+          setWinCinematic({
+            id: nextVfxEventId(),
+            state: clonedState,
+            result: debugResult,
+            unifiedSingleWin: debugResult.winners.length === 1,
+            resolve: () => {
+              setWinCinematic(null);
+            },
+          });
+        },
+        clear: () => {
+          resetAllVfx();
+          setWinCinematic(null);
+        },
+      };
+    }
+
     return () => {
+      if (window.__mjVfxDebug) {
+        delete window.__mjVfxDebug;
+      }
+      resetAllVfx();
       engineRef.current?.stop();
       scene.dispose();
       sceneRef.current = null;
@@ -578,6 +850,25 @@ export default function App() {
     const next = !audio.isMuted();
     audio.setMuted(next);
     setMuted(next);
+    savePrefs({ muted: next });
+  }, []);
+
+  const handleChangeVolume = useCallback((nextVol: number) => {
+    const clamped = Math.max(0, Math.min(1, nextVol));
+    const shouldMute = clamped <= 0.001;
+    audio.setVolume(clamped);
+    audio.setMuted(shouldMute);
+    setVolume(clamped);
+    setMuted(shouldMute);
+    savePrefs({ volume: clamped, muted: shouldMute });
+  }, []);
+
+  const handleChangeTempo = useCallback((nextTempo: MatchTempo) => {
+    tempoRef.current = nextTempo;
+    setTempo(nextTempo);
+    engineRef.current?.setTempo(nextTempo);
+    sceneRef.current?.setTempo(nextTempo);
+    savePrefs({ tempo: nextTempo });
   }, []);
 
   const toggleNoCall = useCallback(
@@ -600,9 +891,8 @@ export default function App() {
       riichiSelectRef.current = val;
       selectedUidRef.current = -1;
       setRiichiSelectMode(val);
-      setStatusText(
-        val ? 'リーチ宣言牌を立体手牌から選択' : 'あなたの手番：立体手牌をクリックして打牌',
-      );
+      setHoverWaitPopup(null);
+      setWaitTooltipText('');
       syncInteractionTo3D();
     },
     [syncInteractionTo3D],
@@ -610,13 +900,15 @@ export default function App() {
 
   const returnToTitle = useCallback(() => {
     engineRef.current?.stop();
-    sceneRef.current?.cancelAnimations();
+    resetAllVfx();
     setRoundResultModal(null);
     setWinCinematic(null);
     setRecommendation(null);
     recommendationRef.current = null;
     setActivePrompt(null);
     activePromptRef.current = null;
+    setHoverWaitPopup(null);
+    setHoveredTableTile(null);
     setIsPracticeMatch(false);
     isPracticeMatchRef.current = false;
     setLastDiscardFeedback(null);
@@ -624,7 +916,7 @@ export default function App() {
     screenRef.current = 'title';
     document.body.dataset.state = 'title';
     sceneRef.current?.setMode('title');
-  }, []);
+  }, [resetAllVfx]);
 
   // Global keyboard bindings (Enter/Space on Title, P/Esc Pause, V Camera, M Mute, Arrow keys + Enter for 3D hand)
   useEffect(() => {
@@ -638,10 +930,6 @@ export default function App() {
       }
 
       if (winCinematic) {
-        if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Escape') {
-          ev.preventDefault();
-          winCinematic.resolve();
-        }
         return;
       }
 
@@ -766,10 +1054,7 @@ export default function App() {
   let isFuriten = false;
   let humanHandCount = 0;
   let humanRiverCount = 0;
-
-  const lastDiscardText = curState?.lastDiscard
-    ? `${curState.players[curState.lastDiscard.seat].name} が ${tileToLabel(curState.lastDiscard.tile)} を打牌`
-    : '';
+  let currentTenpaiPopup: WaitPopupInfo | null = null;
 
   if (curState) {
     const human = curState.players[0];
@@ -781,7 +1066,10 @@ export default function App() {
     if (baseHand.length === 13 - 3 * human.melds.length) {
       const waits = getWaitingTiles(baseHand, human.melds);
       if (waits.length > 0) {
-        waitHintText = `聴牌待ち: ${waits.map(idToLabel).join('・')}`;
+        waitHintText = `聴牌: ${waits.map(idToLabel).join('・')}`;
+        currentTenpaiPopup = computeWaitDetails(curState, 0, baseHand, {
+          mode: 'current_tenpai',
+        });
       } else {
         const sh = calcShanten(toCounts(baseHand), human.melds.length);
         waitHintText = assistEnabled ? `${sh}向聴（あと${sh}手）` : `${sh}向聴`;
@@ -841,12 +1129,11 @@ export default function App() {
       {(screen === 'playing' || screen === 'paused') && curState && (
         <PlayingHud
           state={curState}
-          statusText={statusText}
-          lastDiscardText={lastDiscardText}
           waitHintText={waitHintText}
           waitTooltipText={waitTooltipText}
           isFuriten={isFuriten}
-          callBanner={callBanner}
+          cutInEvent={cutInEvent}
+          roundSplash={roundSplash}
           activePrompt={activePrompt}
           riichiSelectMode={riichiSelectMode}
           subChoices={subChoices}
@@ -857,6 +1144,13 @@ export default function App() {
           noCall={noCall}
           autoTsumogiri={autoTsumogiri}
           twoClick={twoClick}
+          hoverWaitPopup={hoverWaitPopup}
+          currentTenpaiPopup={currentTenpaiPopup}
+          hoveredTableTile={hoveredTableTile}
+          scoreDisplayMode={scoreDisplayMode}
+          onToggleScoreDisplayMode={() =>
+            setScoreDisplayMode((m) => (m === 'absolute' ? 'diff' : 'absolute'))
+          }
           isPracticeMatch={isPracticeMatch}
           lastDiscardFeedback={lastDiscardFeedback}
           practiceStats={practiceStats}
@@ -898,7 +1192,7 @@ export default function App() {
         />
       )}
 
-      {/* Round Result Modal */}
+      {/* Round Result Modal (Exhaustive Draws & Multi-Ron) */}
       {roundResultModal && (
         <RoundResultModal
           state={roundResultModal.state}
@@ -913,11 +1207,16 @@ export default function App() {
         />
       )}
 
-      {/* Win Cinematic Grand Cut-in Overlay */}
+      {/* Unified Ceremonial Win Overlay */}
       {winCinematic && (
         <WinCinematicOverlay
+          key={winCinematic.id}
           state={winCinematic.state}
           result={winCinematic.result}
+          unifiedSingleWin={winCinematic.unifiedSingleWin}
+          tempo={tempo}
+          isPracticeMatch={isPracticeMatch}
+          practiceStats={practiceStats}
           onDismiss={winCinematic.resolve}
         />
       )}
@@ -938,10 +1237,16 @@ export default function App() {
         <PauseModal
           mode={mode}
           aiLevel={aiLevel}
+          tempo={tempo}
+          volume={volume}
+          muted={muted}
           isPracticeMatch={isPracticeMatch}
           practiceStats={practiceStats}
           onChangeMode={setMode}
           onChangeAiLevel={setAiLevel}
+          onChangeTempo={handleChangeTempo}
+          onChangeVolume={handleChangeVolume}
+          onToggleMute={toggleMute}
           onResume={() => setScreen('playing')}
           onNewGame={() => startNewGame({ practice: isPracticeMatch })}
           onReturnTitle={returnToTitle}

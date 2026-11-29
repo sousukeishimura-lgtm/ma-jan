@@ -13,6 +13,8 @@ import {
   getRoundWindTileId,
   getSeatWindTileId,
   getSuit,
+  getWaitingTiles,
+  isDiscardFuriten,
   isHonor,
   isSimple,
   isTerminal,
@@ -23,7 +25,7 @@ import {
   tileToLabel,
   toCounts,
 } from './rules';
-import { ScoreResult, countDora } from './scoring';
+import { ScoreResult, countDora, evaluateBestScore } from './scoring';
 
 // ============================================================================
 // 1. Action & Legal Option Types
@@ -523,6 +525,115 @@ export interface NanikiruProblem {
   hand: Tile[];
   tip: string;
   isRandom?: boolean;
+}
+
+export interface WaitTileDetail {
+  tileId: number;
+  remaining: number;
+  hasRonYaku: boolean;
+  hasTsumoYaku: boolean;
+  hasAnyYaku: boolean;
+}
+
+export interface WaitPopupInfo {
+  mode: 'discard_preview' | 'current_tenpai';
+  discardTile?: Tile;
+  waits: WaitTileDetail[];
+  totalRemaining: number;
+  isFuriten: boolean;
+}
+
+/**
+ * Computes Mahjong Soul-style wait popup details (each waiting tile ID,
+ * remaining unseen count, furiten status, and local ron/tsumo yaku validity).
+ */
+export function computeWaitDetails(
+  state: GameState,
+  seat: number,
+  hand13: Tile[],
+  opts?: {
+    mode?: 'discard_preview' | 'current_tenpai';
+    discardTile?: Tile;
+    simulateRiichi?: boolean;
+  },
+): WaitPopupInfo | null {
+  const player = state.players[seat];
+  if (!player) return null;
+  const expectedLen = 13 - 3 * player.melds.length;
+  if (hand13.length !== expectedLen) return null;
+
+  const waitIds = getWaitingTiles(hand13, player.melds);
+  if (waitIds.length === 0) return null;
+
+  const visible = getVisibleCounts(state, seat);
+  const doraIndicators = getDoraIndicators(state);
+  const seatWindTileId = getSeatWindTileId(state, seat);
+  const roundWindTileId = getRoundWindTileId(state);
+  const isRiichi = player.isRiichi || !!opts?.simulateRiichi;
+  const isDealer = state.dealer === seat;
+  const mode = opts?.mode ?? (opts?.discardTile ? 'discard_preview' : 'current_tenpai');
+
+  const isDiscardWaitFuriten =
+    opts?.discardTile !== undefined && waitIds.includes(opts.discardTile.id);
+  const isFuriten =
+    player.isTempFuriten ||
+    player.isRiichiFuriten ||
+    isDiscardWaitFuriten ||
+    isDiscardFuriten(hand13, player.melds, player.discards);
+
+  const waits: WaitTileDetail[] = [];
+  let totalRemaining = 0;
+
+  for (let i = 0; i < waitIds.length; i++) {
+    const wid = waitIds[i];
+    const remaining = Math.max(0, 4 - visible[wid]);
+    totalRemaining += remaining;
+
+    const syntheticWinTile: Tile = { id: wid, isRed: false, uid: 95000 + wid };
+    const fullHand = hand13.concat([syntheticWinTile]);
+
+    const ronScore = evaluateBestScore(fullHand, player.melds, syntheticWinTile, {
+      isTsumo: false,
+      isDealer,
+      isRiichi,
+      seatWindTileId,
+      roundWindTileId,
+      doraIndicators,
+      honba: state.honba,
+      riichiSticks: state.riichiSticks,
+      rules: state.rules,
+    });
+    const tsumoScore = evaluateBestScore(fullHand, player.melds, syntheticWinTile, {
+      isTsumo: true,
+      isDealer,
+      isRiichi,
+      seatWindTileId,
+      roundWindTileId,
+      doraIndicators,
+      honba: state.honba,
+      riichiSticks: state.riichiSticks,
+      rules: state.rules,
+    });
+
+    const hasRonYaku = ronScore !== null;
+    const hasTsumoYaku = tsumoScore !== null;
+
+    waits.push({
+      tileId: wid,
+      remaining,
+      hasRonYaku,
+      hasTsumoYaku,
+      hasAnyYaku: hasRonYaku || hasTsumoYaku,
+    });
+  }
+
+  return {
+    mode,
+    discardTile: opts?.discardTile,
+    waits,
+    totalRemaining,
+    isFuriten,
+  };
 }
 
 export function evaluateTargetYaku(hand: Tile[], meldCount: number): string[] {

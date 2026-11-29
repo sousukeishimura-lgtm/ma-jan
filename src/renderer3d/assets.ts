@@ -518,11 +518,11 @@ export function drawFeltTextureCanvas(): HTMLCanvasElement {
   c.height = 1024;
   const g = c.getContext('2d')!;
 
-  const rad = g.createRadialGradient(512, 512, 60, 512, 512, 680);
-  rad.addColorStop(0, '#1c6d4d');
-  rad.addColorStop(0.48, '#15563c');
-  rad.addColorStop(0.82, '#0f412d');
-  rad.addColorStop(1, '#092d1f');
+  const rad = g.createRadialGradient(512, 512, 48, 512, 512, 690);
+  rad.addColorStop(0, '#1b6a4b');
+  rad.addColorStop(0.46, '#135037');
+  rad.addColorStop(0.8, '#0c3926');
+  rad.addColorStop(1, '#072418');
   g.fillStyle = rad;
   g.fillRect(0, 0, 1024, 1024);
 
@@ -532,40 +532,44 @@ export function drawFeltTextureCanvas(): HTMLCanvasElement {
     const x = (seed >>> 16) & 1023;
     seed = (seed * 1664525 + 1013904223) >>> 0;
     const y = (seed >>> 16) & 1023;
-    g.fillStyle = i % 2 === 0 ? 'rgba(255,248,225,0.024)' : 'rgba(0,0,0,0.042)';
+    g.fillStyle = i % 2 === 0 ? 'rgba(255,248,225,0.022)' : 'rgba(0,0,0,0.048)';
     g.fillRect(x, y, 2, 1);
   }
 
-  const edgeW = 52;
+  const edgeW = 68;
   const topG = g.createLinearGradient(0, 0, 0, edgeW);
-  topG.addColorStop(0, 'rgba(0,0,0,0.38)');
+  topG.addColorStop(0, 'rgba(0,0,0,0.48)');
   topG.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = topG;
   g.fillRect(0, 0, 1024, edgeW);
 
   const botG = g.createLinearGradient(0, 1024, 0, 1024 - edgeW);
-  botG.addColorStop(0, 'rgba(0,0,0,0.38)');
+  botG.addColorStop(0, 'rgba(0,0,0,0.48)');
   botG.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = botG;
   g.fillRect(0, 1024 - edgeW, 1024, edgeW);
 
   const leftG = g.createLinearGradient(0, 0, edgeW, 0);
-  leftG.addColorStop(0, 'rgba(0,0,0,0.38)');
+  leftG.addColorStop(0, 'rgba(0,0,0,0.48)');
   leftG.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = leftG;
   g.fillRect(0, 0, edgeW, 1024);
 
   const rightG = g.createLinearGradient(1024, 0, 1024 - edgeW, 0);
-  rightG.addColorStop(0, 'rgba(0,0,0,0.38)');
+  rightG.addColorStop(0, 'rgba(0,0,0,0.48)');
   rightG.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = rightG;
   g.fillRect(1024 - edgeW, 0, edgeW, 1024);
 
-  g.strokeStyle = 'rgba(210, 172, 92, 0.34)';
-  g.lineWidth = 2.5;
+  // Subtle double brass inlay hairlines framing the river arena
+  g.strokeStyle = 'rgba(217, 178, 90, 0.36)';
+  g.lineWidth = 2;
   g.strokeRect(86, 86, 852, 852);
-  g.strokeStyle = 'rgba(210, 172, 92, 0.22)';
-  g.lineWidth = 1.5;
+  g.strokeStyle = 'rgba(217, 178, 90, 0.14)';
+  g.lineWidth = 1;
+  g.strokeRect(94, 94, 836, 836);
+  g.strokeStyle = 'rgba(217, 178, 90, 0.22)';
+  g.lineWidth = 1.4;
   g.strokeRect(240, 240, 544, 544);
 
   return c;
@@ -905,6 +909,7 @@ export interface TileMaterialLibrary {
   ivoryBodySelectedMat: THREE.MeshPhysicalMaterial;
   ivoryBodyRecommendMat: THREE.MeshPhysicalMaterial;
   ivoryBodyRiichiMat: THREE.MeshPhysicalMaterial;
+  ivoryBodyHighlightMat: THREE.MeshPhysicalMaterial;
   ivoryBodyDimMat: THREE.MeshStandardMaterial;
   jadeBackCapMat: THREE.MeshPhysicalMaterial;
   jadeBackDimMat: THREE.MeshStandardMaterial;
@@ -986,6 +991,18 @@ export function createTileMaterialLibrary(maxAnisotropy: number): TileMaterialLi
     envMapIntensity: 0.2,
   });
 
+  const ivoryBodyHighlightMat = new THREE.MeshPhysicalMaterial({
+    map: ivoryGrainTex,
+    color: 0xbce3ff,
+    emissive: 0x0369a1,
+    emissiveIntensity: 0.48,
+    roughness: 0.34,
+    metalness: 0.04,
+    clearcoat: 0.3,
+    clearcoatRoughness: 0.32,
+    envMapIntensity: 0.3,
+  });
+
   const ivoryBodyDimMat = new THREE.MeshStandardMaterial({
     color: 0x7a7468,
     roughness: 0.65,
@@ -1036,6 +1053,7 @@ export function createTileMaterialLibrary(maxAnisotropy: number): TileMaterialLi
     ivoryBodySelectedMat,
     ivoryBodyRecommendMat,
     ivoryBodyRiichiMat,
+    ivoryBodyHighlightMat,
     ivoryBodyDimMat,
     jadeBackCapMat,
     jadeBackDimMat,
@@ -1078,12 +1096,12 @@ export function createTileMaterialLibrary(maxAnisotropy: number): TileMaterialLi
       map: colorTex,
       bumpMap: bumpTex,
       bumpScale: 0.022,
-      color: 0xf4f7ff,
-      roughness: 0.48,
-      metalness: 0.02,
-      envMapIntensity: 0.18,
-      emissive: new THREE.Color(0x1e40af),
-      emissiveIntensity: 0.28,
+      color: 0xc2e6ff,
+      roughness: 0.4,
+      metalness: 0.03,
+      envMapIntensity: 0.24,
+      emissive: new THREE.Color(0x0284c7),
+      emissiveIntensity: 0.56,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
@@ -1153,6 +1171,7 @@ export function createTileMaterialLibrary(maxAnisotropy: number): TileMaterialLi
     ivoryBodySelectedMat,
     ivoryBodyRecommendMat,
     ivoryBodyRiichiMat,
+    ivoryBodyHighlightMat,
     ivoryBodyDimMat,
     jadeBackCapMat,
     jadeBackDimMat,

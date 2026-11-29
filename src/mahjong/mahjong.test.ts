@@ -18,6 +18,7 @@ import {
 } from './rules';
 import { evaluateBestScore } from './scoring';
 import {
+  computeWaitDetails,
   evaluateHandDiscardFeedback,
   evaluateTargetYaku,
   generateRandomNanikiruProblem,
@@ -25,7 +26,27 @@ import {
   isolationPenalty,
   recommendDiscard,
 } from './advisor';
-import { GameEngine } from './runtime';
+import {
+  GameEngine,
+  getTempoDelayMs,
+  loadPrefs,
+  normalizePrefs,
+  savePrefs,
+} from './runtime';
+import {
+  buildCutInEvent,
+  createDebugWinResult,
+  getSeatRelation,
+  resetVfxEventIdForTest,
+  resolveCameraPunchMs,
+  resolveCutInDurationMs,
+  resolveHighestWinTier,
+  resolveScoreTier,
+  resolveSkipGuardMs,
+  resolveUraRevealMs,
+  resolveWinPerspective,
+  resolveWinVfxPreset,
+} from './vfx';
 
 function makeTile(id: number, uid: number, isRed = false): Tile {
   return { id, uid, isRed };
@@ -332,3 +353,254 @@ test('generateRandomNanikiruProblem is deterministic per seed and yields 14 tile
   );
   assert.equal(p1.doraIndicator.id, p2.doraIndicator.id);
 });
+
+test('computeWaitDetails reports remaining counts and yaku validity per wait tile', () => {
+  const state = startNewRound(createGameState({ seed: 9999 }));
+  // Closed tenpai: 234m 567p 34567s 88m -> sanmenchan waits on 2s (19), 5s (22), and 8s (25)
+  const hand13 = parseTiles('234m567p345s67s88m');
+  state.players[0].hand = hand13;
+  state.players[0].melds = [];
+  state.players[0].discards = [];
+  // Clear opponent discards and dead wall dora indicator to a non-interfering tile (1z)
+  for (let s = 0; s < 4; s++) {
+    state.players[s].discards = [];
+    state.players[s].melds = [];
+  }
+  state.deadWall[4] = makeTile(27, 9001);
+  // Put one 5s (id 22) in seat 1 river: 1 in hand + 1 in river => 2 remaining; 2s & 8s => 4 each
+  state.players[1].discards.push({
+    tile: makeTile(22, 9002),
+    isRiichiDeclare: false,
+    isTsumogiri: false,
+    calledBy: null,
+  });
+
+  const info = computeWaitDetails(state, 0, hand13, { mode: 'current_tenpai' });
+  assert.ok(info !== null);
+  assert.equal(info.isFuriten, false);
+  assert.equal(info.waits.length, 3);
+  const wait2s = info.waits.find((w) => w.tileId === 19);
+  const wait5s = info.waits.find((w) => w.tileId === 22);
+  const wait8s = info.waits.find((w) => w.tileId === 25);
+  assert.ok(wait2s && wait5s && wait8s);
+  assert.equal(wait2s.remaining, 4);
+  assert.equal(wait5s.remaining, 2);
+  assert.equal(wait8s.remaining, 4);
+  assert.equal(info.totalRemaining, 10);
+  assert.equal(wait5s.hasRonYaku, true);
+  assert.equal(wait5s.hasTsumoYaku, true);
+  assert.equal(wait8s.hasRonYaku, true);
+});
+
+test('computeWaitDetails flags open hand with no yaku and detects furiten on wait discard', () => {
+  const state = startNewRound(createGameState({ seed: 8888 }));
+  for (let s = 0; s < 4; s++) {
+    state.players[s].discards = [];
+    state.players[s].melds = [];
+  }
+  state.deadWall[4] = makeTile(30, 9101); // North indicator
+  // Open chi 123m + hand 456p 789s 12p 99m -> waiting on 3p (id 11), no yaku (open, has terminals, not yakuhai)
+  const hand10 = parseTiles('456p789s12p99m');
+  state.players[0].hand = hand10;
+  state.players[0].melds = [
+    {
+      type: 'chi',
+      tiles: parseTiles('123m'),
+      calledTile: makeTile(0, 9102),
+      from: 3,
+    },
+  ];
+
+  const noYakuInfo = computeWaitDetails(state, 0, hand10, { mode: 'current_tenpai' });
+  assert.ok(noYakuInfo !== null);
+  assert.equal(noYakuInfo.waits.length, 1);
+  assert.equal(noYakuInfo.waits[0].tileId, 11);
+  assert.equal(noYakuInfo.waits[0].hasAnyYaku, false);
+  assert.equal(noYakuInfo.isFuriten, false);
+
+  // Preview discarding 3p (a wait tile) triggers furiten warning
+  const furitenPreview = computeWaitDetails(state, 0, hand10, {
+    mode: 'discard_preview',
+    discardTile: makeTile(11, 9103),
+  });
+  assert.ok(furitenPreview !== null);
+  assert.equal(furitenPreview.isFuriten, true);
+});
+
+test('normalizePrefs and savePrefs/loadPrefs clamp volume and validate tempo', () => {
+  const clamped = normalizePrefs({ volume: 1.8, muted: true, tempo: 'fast' });
+  assert.equal(clamped.volume, 1);
+  assert.equal(clamped.muted, true);
+  assert.equal(clamped.tempo, 'fast');
+
+  const neg = normalizePrefs({ volume: -0.4, tempo: 'normal' });
+  assert.equal(neg.volume, 0);
+  assert.equal(neg.muted, false);
+  assert.equal(neg.tempo, 'normal');
+
+  const saved = savePrefs({ volume: 0.45, muted: false, tempo: 'fast' });
+  assert.equal(saved.volume, 0.45);
+  assert.equal(saved.tempo, 'fast');
+  const loaded = loadPrefs();
+  assert.equal(loaded.volume, 0.45);
+  assert.equal(loaded.tempo, 'fast');
+});
+
+test('GameEngine.setTempo updates CPU turn delay for non-headless matches', () => {
+  const state = createGameState({ seed: 7777 });
+  const eng = new GameEngine(state, { headless: false });
+  assert.equal(eng.cpuDelayMs, getTempoDelayMs('normal'));
+  eng.setTempo('fast');
+  assert.equal(eng.cpuDelayMs, getTempoDelayMs('fast'));
+  assert.ok(eng.cpuDelayMs < getTempoDelayMs('normal'));
+  eng.setTempo('normal');
+  assert.equal(eng.cpuDelayMs, getTempoDelayMs('normal'));
+
+  const headlessEng = new GameEngine(state, { headless: true });
+  headlessEng.setTempo('fast');
+  assert.equal(headlessEng.cpuDelayMs, 0);
+});
+
+test('resolveScoreTier maps directly from finalized engine limitLabel and isYakuman', () => {
+  assert.deepEqual(resolveScoreTier({ isYakuman: false, limitLabel: '' }), {
+    tier: 'standard',
+    label: '和了',
+  });
+  // 4-han 40-fu mangan is flagged by engine limitLabel === '満貫'
+  assert.deepEqual(resolveScoreTier({ isYakuman: false, limitLabel: '満貫' }), {
+    tier: 'mangan',
+    label: '満貫',
+  });
+  assert.deepEqual(resolveScoreTier({ isYakuman: false, limitLabel: '跳満' }), {
+    tier: 'mangan',
+    label: '跳満',
+  });
+  assert.deepEqual(resolveScoreTier({ isYakuman: false, limitLabel: '倍満' }), {
+    tier: 'baiman',
+    label: '倍満',
+  });
+  assert.deepEqual(resolveScoreTier({ isYakuman: false, limitLabel: '三倍満' }), {
+    tier: 'baiman',
+    label: '三倍満',
+  });
+  // Kazoe Yakuman (13+ han) maps to yakuman tier
+  assert.deepEqual(resolveScoreTier({ isYakuman: false, limitLabel: '数え役満' }), {
+    tier: 'yakuman',
+    label: '数え役満',
+  });
+  assert.deepEqual(resolveScoreTier({ isYakuman: true, limitLabel: '役満' }), {
+    tier: 'yakuman',
+    label: '役満',
+  });
+});
+
+test('resolveHighestWinTier selects highest tier across multi-ron winners', () => {
+  const best = resolveHighestWinTier([
+    { score: { isYakuman: false, limitLabel: '' } },
+    { score: { isYakuman: false, limitLabel: '倍満' } },
+    { score: { isYakuman: false, limitLabel: '満貫' } },
+  ]);
+  assert.deepEqual(best, { tier: 'baiman', label: '倍満' });
+});
+
+test('resolveWinPerspective separates self_win, deal_in, and other_win', () => {
+  assert.equal(resolveWinPerspective([0], 2, 0), 'self_win');
+  assert.equal(resolveWinPerspective([1, 0], 3, 0), 'self_win');
+  assert.equal(resolveWinPerspective([1], 0, 0), 'deal_in');
+  assert.equal(resolveWinPerspective([2], 3, 0), 'other_win');
+  assert.equal(resolveWinPerspective([2], -1, 0), 'other_win');
+});
+
+test('VFX SSOT durations scale across normal, fast, and reduced-motion', () => {
+  assert.equal(resolveCutInDurationMs('ron', 'normal', false), 850);
+  assert.equal(resolveCutInDurationMs('tsumo', 'fast', false), 450);
+  assert.equal(resolveCutInDurationMs('ron', 'normal', true), 500);
+  assert.equal(resolveCutInDurationMs('riichi', 'normal', false), 950);
+  assert.equal(resolveCutInDurationMs('riichi', 'fast', false), 500);
+  assert.equal(resolveCutInDurationMs('riichi', 'normal', true), 600);
+  assert.equal(resolveCutInDurationMs('call', 'normal', false), 550);
+  assert.equal(resolveCutInDurationMs('call', 'fast', false), 300);
+
+  assert.equal(resolveCameraPunchMs('normal', false), 300);
+  assert.equal(resolveCameraPunchMs('fast', false), 180);
+  assert.equal(resolveCameraPunchMs('normal', true), 0);
+
+  assert.equal(resolveSkipGuardMs('normal', false), 250);
+  assert.equal(resolveSkipGuardMs('fast', false), 150);
+  assert.equal(resolveSkipGuardMs('normal', true), 150);
+
+  assert.equal(resolveUraRevealMs(true, 'normal', false), 400);
+  assert.equal(resolveUraRevealMs(true, 'fast', false), 220);
+  assert.equal(resolveUraRevealMs(true, 'normal', true), 0);
+  assert.equal(resolveUraRevealMs(false, 'normal', false), 0);
+});
+
+test('buildCutInEvent assigns monotonic ids, seat relations, and multi-ron labels', () => {
+  resetVfxEventIdForTest(100);
+  const names = ['あなた', 'CPU 南', 'CPU 西', 'CPU 北'];
+  assert.equal(getSeatRelation(0, 0), '自家');
+  assert.equal(getSeatRelation(1, 0), '下家');
+  assert.equal(getSeatRelation(2, 0), '対面');
+  assert.equal(getSeatRelation(3, 0), '上家');
+
+  const ev1 = buildCutInEvent({
+    kind: 'riichi',
+    label: 'リーチ',
+    seat: 2,
+    playerNames: names,
+    tempo: 'normal',
+    reducedMotion: false,
+    isDoubleRiichi: true,
+  });
+  const ev2 = buildCutInEvent({
+    kind: 'ron',
+    label: 'ロン',
+    seat: 1,
+    seats: [0, 1],
+    playerNames: names,
+    tempo: 'fast',
+    reducedMotion: false,
+  });
+
+  assert.equal(ev1.id, 100);
+  assert.equal(ev2.id, 101);
+  assert.equal(ev1.seatRelation, '対面');
+  assert.equal(ev1.isSelf, false);
+  assert.equal(ev1.isDoubleRiichi, true);
+  assert.equal(ev2.actorName, 'あなた・CPU 南');
+  assert.equal(ev2.isSelf, true);
+  assert.equal(ev2.durationMs, 450);
+});
+
+test('resolveWinVfxPreset differentiates self_win, deal_in, other_win, and reducedMotion', () => {
+  const state = startNewRound(createGameState({ seed: 42 }));
+
+  const yakumanRes = createDebugWinResult('yakuman', state);
+  const yakumanPreset = resolveWinVfxPreset(yakumanRes, 'normal', false, true, 0);
+  assert.equal(yakumanPreset.tier, 'yakuman');
+  assert.equal(yakumanPreset.perspective, 'self_win');
+  assert.equal(yakumanPreset.audioCue, 'yakuman');
+  assert.equal(yakumanPreset.uraRevealMs, 400);
+  assert.ok(yakumanPreset.particleCount >= 80);
+
+  const dealInRes = createDebugWinResult('deal_in', state);
+  const dealInPreset = resolveWinVfxPreset(dealInRes, 'normal', false, false, 0);
+  assert.equal(dealInPreset.perspective, 'deal_in');
+  assert.equal(dealInPreset.audioCue, 'deal_in');
+  assert.equal(dealInPreset.stampImpact, true);
+
+  const otherRes = createDebugWinResult('other_win', state);
+  const otherPreset = resolveWinVfxPreset(otherRes, 'normal', false, false, 0);
+  assert.equal(otherPreset.perspective, 'other_win');
+  assert.equal(otherPreset.audioCue, 'other_win');
+  assert.ok(otherPreset.particleCount < yakumanPreset.particleCount);
+
+  const reducedPreset = resolveWinVfxPreset(yakumanRes, 'normal', true, true, 0);
+  assert.equal(reducedPreset.particleCount, 0);
+  assert.equal(reducedPreset.cameraPunchMs, 0);
+  assert.equal(reducedPreset.uraRevealMs, 0);
+  assert.equal(reducedPreset.stampImpact, false);
+});
+
+
+

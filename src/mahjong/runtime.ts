@@ -1,1060 +1,23 @@
-import {
-  GameState,
-  RoundResult,
-  RoundWinner,
-  Tile,
-  canRiichiAnkan,
-  getDoraIndicators,
-  getRankings,
-  getRemainingDraws,
-  getRoundWindTileId,
-  getSeatWindTileId,
-  getUraDoraIndicators,
-  getWaitingTiles,
-  isDiscardFuriten,
-  isMenzen,
-  isNumberTile,
-  sortTiles,
-  startNewRound,
-  toCounts,
-} from './rules';
-import { ScoreResult, YakuContext, evaluateBestScore } from './scoring';
-import {
-  ClaimAction,
-  ClaimOptions,
-  SelfAction,
-  SelfLegalActions,
-  SourceWorldPos,
-  decideClaimAction,
-  decideSelfAction,
-} from './advisor';
-
-// ============================================================================
-// 1. Engine Event & Callback Types
-// ============================================================================
-
-export type HumanPromptPayload =
-  | { type: 'self'; seat: number; legal: SelfLegalActions }
-  | { type: 'claim'; seat: number; options: ClaimOptions };
-
-export type VisualEvent =
-  | { type: 'draw'; seat: number; tile: Tile; isRinshan?: boolean }
-  | {
-      type: 'discard';
-      seat: number;
-      tile: Tile;
-      discardIndex: number;
-      isRiichiDeclare: boolean;
-      sourceWorldPos?: SourceWorldPos | null;
-    }
-  | { type: 'riichi_declare'; seat: number; isDoubleRiichi?: boolean }
-  | { type: 'riichi'; seat: number; isDoubleRiichi?: boolean }
-  | { type: 'call_banner'; label: string; seat: number; seats?: number[] }
-  | { type: 'round_end'; result: RoundResult | null };
-
-export interface RenderExtra {
-  event?: string;
-  seat?: number;
-  from?: number;
-  tile?: Tile;
-  tileId?: number;
-  isRiichiDeclare?: boolean;
-  prompt?: 'self' | 'claim';
-  result?: RoundResult | null;
-}
-
-export interface EngineCallbacks {
-  headless?: boolean;
-  cpuDelayMs?: number;
-  isNoCallMode?: () => boolean;
-  isAutoTsumogiri?: () => boolean;
-  isPaused?: () => boolean;
-  onRender?: (state: GameState, extra: RenderExtra) => void;
-  onAnimate?: (event: VisualEvent, signal: AbortSignal | null) => Promise<void>;
-  onCancelAnimations?: () => void;
-  onHumanPrompt?: (
-    state: GameState,
-    prompt: HumanPromptPayload,
-    resolve: (action: SelfAction | ClaimAction) => void,
-  ) => void;
-  onRoundEnd?: (state: GameState, result: RoundResult) => Promise<void> | void;
-  onGameEnd?: (state: GameState) => void;
-  onAiTiming?: (ms: number) => void;
-}
-
-// ============================================================================
-// 2. Game Engine State Machine
-// ============================================================================
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-export type MatchTempo = 'normal' | 'fast';
-
-export function getTempoDelayMs(tempo: MatchTempo): number {
-  return tempo === 'fast' ? 95 : 220;
-}
-
-export class GameEngine {
-  state: GameState;
-  cb: EngineCallbacks;
-  headless: boolean;
-  cpuDelayMs: number;
-  sessionId = 1;
-  private _pendingResolve: ((action: SelfAction | ClaimAction) => void) | null = null;
-  private _abortCtrl: AbortController | null =
-    typeof AbortController !== 'undefined' ? new AbortController() : null;
-
-  constructor(state: GameState, callbacks: EngineCallbacks = {}) {
-    this.state = state;
-    this.cb = callbacks;
-    this.headless = !!callbacks.headless;
-    this.cpuDelayMs =
-      typeof callbacks.cpuDelayMs === 'number'
-        ? callbacks.cpuDelayMs
-        : this.headless
-          ? 0
-          : 220;
-  }
-
-  setTempo(tempo: MatchTempo): void {
-    if (this.headless) return;
-    this.cpuDelayMs = getTempoDelayMs(tempo);
-  }
-
-  stop(): void {
-    this.sessionId++;
-    if (this._abortCtrl) {
-      try {
-        this._abortCtrl.abort();
-      } catch {
-        // ignore abort error
-      }
-      this._abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    }
-    if (typeof this.cb.onCancelAnimations === 'function') {
-      this.cb.onCancelAnimations();
-    }
-    if (this._pendingResolve) {
-      const r = this._pendingResolve;
-      this._pendingResolve = null;
-      r({ type: '__ABORT__' });
-    }
-  }
-
-  isActive(sid: number): boolean {
-    return this.sessionId === sid;
-  }
-
-  private async waitWhilePaused(sid: number): Promise<void> {
-    if (this.headless || typeof this.cb.isPaused !== 'function') return;
-    while (this.cb.isPaused() && this.isActive(sid)) {
-      await sleep(60);
-    }
-  }
-
-  emitRender(extra: RenderExtra = {}): void {
-    if (!this.headless && typeof this.cb.onRender === 'function') {
-      this.cb.onRender(this.state, extra);
-    }
-  }
-
-  async emitVisualEvent(sid: number, event: VisualEvent): Promise<void> {
-    if (this.headless || typeof this.cb.onAnimate !== 'function') return;
-    if (!this.isActive(sid)) return;
-    const signal = this._abortCtrl ? this._abortCtrl.signal : null;
-    await this.cb.onAnimate(event, signal);
-  }
-
-  buildWinContext(
-    seat: number,
-    opts: {
-      isTsumo?: boolean;
-      isRinshan?: boolean;
-      isChankan?: boolean;
-      receivesBonus?: boolean;
-    },
-  ): YakuContext {
-    const st = this.state;
-    const p = st.players[seat];
-    const isTsumo = !!opts.isTsumo;
-    const rem = getRemainingDraws(st);
-    const isDealer = seat === st.dealer;
-
-    return {
-      isTsumo,
-      isDealer,
-      isRiichi: p.isRiichi,
-      isDoubleRiichi: p.isDoubleRiichi,
-      ippatsu: p.ippatsu,
-      isRinshan: !!opts.isRinshan,
-      isChankan: !!opts.isChankan,
-      isHaitei: isTsumo && rem === 0 && !opts.isRinshan,
-      isHoutei: !isTsumo && rem === 0 && !opts.isChankan,
-      isTenhou:
-        isTsumo && isDealer && p.discards.length === 0 && !st.anyCallOccurred && p.melds.length === 0,
-      isChiihou:
-        isTsumo && !isDealer && p.discards.length === 0 && !st.anyCallOccurred && p.melds.length === 0,
-      seatWindTileId: getSeatWindTileId(st, seat),
-      roundWindTileId: getRoundWindTileId(st),
-      doraIndicators: getDoraIndicators(st),
-      uraDoraIndicators: getUraDoraIndicators(st),
-      honba: st.honba,
-      riichiSticks: st.riichiSticks,
-      receivesBonus: opts.receivesBonus !== false,
-      rules: st.rules,
-    };
-  }
-
-  getSelfLegalActions(seat: number): SelfLegalActions {
-    const st = this.state;
-    const p = st.players[seat];
-    const isFromCall = st.isFromCall;
-    const rem = getRemainingDraws(st);
-    const hand = p.hand;
-
-    let discards: Tile[] = [];
-    if (p.isRiichi && p.drawnTile) {
-      discards = [p.drawnTile];
-    } else if (isFromCall && st.lastDiscard) {
-      const forbiddenId = st.lastDiscard.tile.id;
-      discards = hand.filter((t) => t.id !== forbiddenId);
-      if (discards.length === 0) discards = hand.slice();
-    } else {
-      discards = hand.slice();
-    }
-
-    let canTsumo = false;
-    let tsumoScore: ScoreResult | null = null;
-    if (!isFromCall && p.drawnTile) {
-      const ctx = this.buildWinContext(seat, { isTsumo: true, isRinshan: st.isRinshan });
-      tsumoScore = evaluateBestScore(hand, p.melds, p.drawnTile, ctx);
-      if (tsumoScore) canTsumo = true;
-    }
-
-    const riichiDiscards: Tile[] = [];
-    if (!isFromCall && !p.isRiichi && isMenzen(p) && p.score >= 1000 && rem >= 4) {
-      for (let i = 0; i < hand.length; i++) {
-        const t = hand[i];
-        const subHand = hand.slice(0, i).concat(hand.slice(i + 1));
-        const waits = getWaitingTiles(subHand, p.melds);
-        if (waits.length > 0) {
-          riichiDiscards.push(t);
-        }
-      }
-    }
-
-    const ankans: number[] = [];
-    const kakans: number[] = [];
-    if (!isFromCall && st.kanCount < 4 && rem > 0) {
-      const counts = toCounts(hand);
-      if (p.isRiichi) {
-        if (p.drawnTile && canRiichiAnkan(hand, p.melds, p.drawnTile.id)) {
-          ankans.push(p.drawnTile.id);
-        }
-      } else {
-        for (let id = 0; id < 34; id++) {
-          if (counts[id] === 4) ankans.push(id);
-        }
-        for (let m = 0; m < p.melds.length; m++) {
-          if (p.melds[m].type === 'pon') {
-            const pid = p.melds[m].tiles[0].id;
-            if (counts[pid] >= 1) kakans.push(pid);
-          }
-        }
-      }
-    }
-
-    return {
-      discards,
-      canTsumo,
-      tsumoScore,
-      riichiDiscards,
-      ankans,
-      kakans,
-    };
-  }
-
-  getClaimOptionsForSeat(
-    seat: number,
-    discardSeat: number,
-    discardTile: Tile,
-    isChankan: boolean,
-  ): ClaimOptions {
-    const st = this.state;
-    const p = st.players[seat];
-    const rem = getRemainingDraws(st);
-
-    let canRon = false;
-    let ronScore: ScoreResult | null = null;
-    const isFuriten =
-      p.isTempFuriten ||
-      p.isRiichiFuriten ||
-      isDiscardFuriten(p.hand, p.melds, p.discards);
-
-    if (!isFuriten) {
-      const testHand = p.hand.concat([discardTile]);
-      const ctx = this.buildWinContext(seat, { isTsumo: false, isChankan });
-      ronScore = evaluateBestScore(testHand, p.melds, discardTile, ctx);
-      if (ronScore) canRon = true;
-    }
-
-    if (isChankan) {
-      return { canRon, ronScore, ponOptions: [], minkanOptions: [], chiOptions: [] };
-    }
-
-    const ponOptions: Tile[][] = [];
-    const minkanOptions: Tile[][] = [];
-    const chiOptions: Tile[][] = [];
-
-    if (!p.isRiichi && rem > 0) {
-      const sameTiles = p.hand.filter((t) => t.id === discardTile.id);
-      if (sameTiles.length >= 2) {
-        const nonRed = sameTiles.filter((t) => !t.isRed);
-        const reds = sameTiles.filter((t) => t.isRed);
-        if (nonRed.length >= 2) ponOptions.push([nonRed[0], nonRed[1]]);
-        if (reds.length >= 1 && nonRed.length >= 1) ponOptions.push([reds[0], nonRed[0]]);
-        if (ponOptions.length === 0) ponOptions.push([sameTiles[0], sameTiles[1]]);
-      }
-
-      if (sameTiles.length >= 3 && st.kanCount < 4) {
-        minkanOptions.push([sameTiles[0], sameTiles[1], sameTiles[2]]);
-      }
-
-      if ((discardSeat + 1) % 4 === seat && isNumberTile(discardTile.id)) {
-        const id = discardTile.id;
-        const num = id % 9;
-        const patterns: Array<[number, number]> = [];
-        if (num >= 2) patterns.push([id - 2, id - 1]);
-        if (num >= 1 && num <= 7) patterns.push([id - 1, id + 1]);
-        if (num <= 6) patterns.push([id + 1, id + 2]);
-
-        for (let pi = 0; pi < patterns.length; pi++) {
-          const [aId, bId] = patterns[pi];
-          let aTile: Tile | null = null;
-          let bTile: Tile | null = null;
-          for (let hi = 0; hi < p.hand.length; hi++) {
-            if (!aTile && p.hand[hi].id === aId) aTile = p.hand[hi];
-            if (!bTile && p.hand[hi].id === bId) bTile = p.hand[hi];
-          }
-          if (aTile && bTile) {
-            const remaining = p.hand.filter(
-              (t) => t.uid !== aTile!.uid && t.uid !== bTile!.uid,
-            );
-            const hasNonKuikae = remaining.some((t) => t.id !== discardTile.id);
-            if (hasNonKuikae) {
-              chiOptions.push([aTile, bTile]);
-            }
-          }
-        }
-      }
-    }
-
-    return {
-      canRon,
-      ronScore,
-      ponOptions,
-      minkanOptions,
-      chiOptions,
-    };
-  }
-
-  clearAllIppatsu(): void {
-    for (let i = 0; i < 4; i++) {
-      this.state.players[i].ippatsu = false;
-      this.state.players[i].firstTurnUninterrupted = false;
-    }
-  }
-
-  private waitHumanAction<T extends SelfAction | ClaimAction>(
-    sid: number,
-    prompt: HumanPromptPayload,
-  ): Promise<T> {
-    return new Promise((resolve) => {
-      if (!this.isActive(sid)) {
-        resolve({ type: '__ABORT__' } as T);
-        return;
-      }
-      this._pendingResolve = resolve as (a: SelfAction | ClaimAction) => void;
-      if (typeof this.cb.onHumanPrompt === 'function') {
-        this.cb.onHumanPrompt(this.state, prompt, (action) => {
-          if (this._pendingResolve === resolve) {
-            this._pendingResolve = null;
-            resolve(action as T);
-          }
-        });
-      } else {
-        this._pendingResolve = null;
-        resolve({ type: 'pass' } as T);
-      }
-    });
-  }
-
-  async requestSelfAction(
-    sid: number,
-    seat: number,
-    legal: SelfLegalActions,
-  ): Promise<SelfAction> {
-    await this.waitWhilePaused(sid);
-    if (!this.isActive(sid)) return { type: '__ABORT__' };
-
-    const p = this.state.players[seat];
-    const autoTsumogiri = p.isRiichi && !legal.canTsumo && legal.ankans.length === 0;
-
-    if (p.isHuman && !this.headless) {
-      if (
-        autoTsumogiri ||
-        (this.cb.isAutoTsumogiri && this.cb.isAutoTsumogiri() && !legal.canTsumo)
-      ) {
-        await sleep(Math.min(this.cpuDelayMs, 160));
-        await this.waitWhilePaused(sid);
-        if (!this.isActive(sid)) return { type: '__ABORT__' };
-        const tsTile = p.drawnTile || legal.discards[legal.discards.length - 1];
-        return { type: 'discard', tile: tsTile };
-      }
-      return await this.waitHumanAction<SelfAction>(sid, { type: 'self', seat, legal });
-    }
-
-    if (this.cpuDelayMs > 0) {
-      await sleep(this.cpuDelayMs);
-      await this.waitWhilePaused(sid);
-      if (!this.isActive(sid)) return { type: '__ABORT__' };
-    }
-
-    const t0 = Date.now();
-    const act = decideSelfAction(this.state, seat, legal);
-    const dt = Date.now() - t0;
-    if (typeof this.cb.onAiTiming === 'function') this.cb.onAiTiming(dt);
-    return act;
-  }
-
-  async requestClaimAction(
-    sid: number,
-    seat: number,
-    options: ClaimOptions,
-  ): Promise<ClaimAction> {
-    await this.waitWhilePaused(sid);
-    if (!this.isActive(sid)) return { type: '__ABORT__' };
-
-    const p = this.state.players[seat];
-    const hasAny =
-      options.canRon ||
-      options.ponOptions.length > 0 ||
-      options.minkanOptions.length > 0 ||
-      options.chiOptions.length > 0;
-    if (!hasAny) return { type: 'pass' };
-
-    if (p.isHuman && !this.headless) {
-      if (this.cb.isNoCallMode && this.cb.isNoCallMode() && !options.canRon) {
-        return { type: 'pass' };
-      }
-      return await this.waitHumanAction<ClaimAction>(sid, { type: 'claim', seat, options });
-    }
-
-    const t0 = Date.now();
-    const act = decideClaimAction(this.state, seat, options);
-    const dt = Date.now() - t0;
-    if (typeof this.cb.onAiTiming === 'function') this.cb.onAiTiming(dt);
-    return act;
-  }
-
-  applyTsumoWin(winnerSeat: number, scoreRes: ScoreResult): RoundResult {
-    const st = this.state;
-    const beforeScores = st.players.map((p) => p.score);
-    const winner = st.players[winnerSeat];
-    const pay = scoreRes.payment;
-
-    for (let s = 0; s < 4; s++) {
-      if (s === winnerSeat) continue;
-      const delta = s === st.dealer ? pay.fromDealer : pay.fromNonDealer;
-      st.players[s].score -= delta;
-      winner.score += delta;
-    }
-    winner.score += pay.riichiBonus;
-    st.riichiSticks = 0;
-
-    return {
-      type: 'win',
-      winType: 'tsumo',
-      winners: [
-        {
-          seat: winnerSeat,
-          name: winner.name,
-          hand: winner.hand.slice(),
-          melds: winner.melds.slice(),
-          winTile: winner.drawnTile,
-          score: scoreRes,
-        },
-      ],
-      loserSeat: -1,
-      deltas: st.players.map((p, idx) => p.score - beforeScores[idx]),
-      dealerKept: winnerSeat === st.dealer,
-    };
-  }
-
-  applyRonWins(
-    ronSeats: number[],
-    loserSeat: number,
-    winTile: Tile,
-    isChankan: boolean,
-  ): RoundResult {
-    const st = this.state;
-    const beforeScores = st.players.map((p) => p.score);
-    ronSeats.sort(
-      (a, b) => ((a - loserSeat + 4) % 4) - ((b - loserSeat + 4) % 4),
-    );
-
-    const winners: RoundWinner[] = [];
-    let dealerWon = false;
-
-    for (let i = 0; i < ronSeats.length; i++) {
-      const wSeat = ronSeats[i];
-      const receivesBonus = i === 0;
-      const wp = st.players[wSeat];
-      const testHand = wp.hand.concat([winTile]);
-      const ctx = this.buildWinContext(wSeat, {
-        isTsumo: false,
-        isChankan,
-        receivesBonus,
-      });
-      const scoreRes = evaluateBestScore(testHand, wp.melds, winTile, ctx);
-      if (!scoreRes) continue;
-
-      st.players[loserSeat].score -= scoreRes.payment.fromDiscard;
-      wp.score += scoreRes.payment.fromDiscard + scoreRes.payment.riichiBonus;
-      if (receivesBonus) {
-        st.riichiSticks = 0;
-      }
-      if (wSeat === st.dealer) dealerWon = true;
-
-      winners.push({
-        seat: wSeat,
-        name: wp.name,
-        hand: testHand,
-        melds: wp.melds.slice(),
-        winTile,
-        score: scoreRes,
-      });
-    }
-
-    return {
-      type: 'win',
-      winType: isChankan ? 'chankan' : 'ron',
-      winners,
-      loserSeat,
-      deltas: st.players.map((p, idx) => p.score - beforeScores[idx]),
-      dealerKept: dealerWon,
-    };
-  }
-
-  applyExhaustiveDraw(): RoundResult {
-    const st = this.state;
-    const tenpaiSeats: number[] = [];
-    const notenSeats: number[] = [];
-    const waitsBySeat: Record<number, number[]> = {};
-
-    for (let s = 0; s < 4; s++) {
-      const p = st.players[s];
-      const waits = getWaitingTiles(p.hand, p.melds);
-      waitsBySeat[s] = waits;
-      if (waits.length > 0) tenpaiSeats.push(s);
-      else notenSeats.push(s);
-    }
-
-    const deltas = [0, 0, 0, 0];
-    if (tenpaiSeats.length > 0 && tenpaiSeats.length < 4) {
-      const gain = 3000 / tenpaiSeats.length;
-      const loss = 3000 / notenSeats.length;
-      for (let t = 0; t < tenpaiSeats.length; t++) {
-        st.players[tenpaiSeats[t]].score += gain;
-        deltas[tenpaiSeats[t]] = gain;
-      }
-      for (let n = 0; n < notenSeats.length; n++) {
-        st.players[notenSeats[n]].score -= loss;
-        deltas[notenSeats[n]] = -loss;
-      }
-    }
-
-    const dealerTenpai = tenpaiSeats.indexOf(st.dealer) !== -1;
-    return {
-      type: 'draw',
-      reason: '荒牌流局',
-      tenpaiSeats,
-      notenSeats,
-      waitsBySeat,
-      deltas,
-      dealerKept: dealerTenpai,
-    };
-  }
-
-  advanceAfterRound(result: RoundResult): void {
-    const st = this.state;
-    const maxWind = st.rules.mode === 'tonpuu' ? 0 : 1;
-    const isOorasu = st.roundWind === maxWind && st.roundNumber === 3;
-
-    let hasTobi = false;
-    if (st.rules.tobi) {
-      for (let i = 0; i < 4; i++) {
-        if (st.players[i].score < 0) {
-          hasTobi = true;
-          break;
-        }
-      }
-    }
-
-    let gameOver = hasTobi;
-
-    if (!gameOver && isOorasu) {
-      const rankings = getRankings(st);
-      const dealerIsTop = rankings[0].seat === st.dealer;
-
-      if (result.type === 'win') {
-        if (!result.dealerKept) {
-          gameOver = true;
-        } else if (st.rules.agariYame && dealerIsTop) {
-          gameOver = true;
-        }
-      } else {
-        if (!result.dealerKept) {
-          gameOver = true;
-        } else if (st.rules.tenpaiYame && dealerIsTop) {
-          gameOver = true;
-        }
-      }
-    }
-
-    if (gameOver) {
-      if (st.riichiSticks > 0) {
-        const finalRanks = getRankings(st);
-        st.players[finalRanks[0].seat].score += st.riichiSticks * 1000;
-        st.riichiSticks = 0;
-      }
-      st.gameOver = true;
-      return;
-    }
-
-    if (result.type === 'draw') {
-      st.honba++;
-      if (!result.dealerKept) {
-        st.dealer = (st.dealer + 1) % 4;
-        st.roundNumber++;
-        if (st.roundNumber >= 4) {
-          st.roundNumber = 0;
-          st.roundWind++;
-        }
-      }
-    } else if (result.dealerKept) {
-      st.honba++;
-    } else {
-      st.honba = 0;
-      st.dealer = (st.dealer + 1) % 4;
-      st.roundNumber++;
-      if (st.roundNumber >= 4) {
-        st.roundNumber = 0;
-        st.roundWind++;
-      }
-    }
-
-    if (st.roundWind > maxWind) {
-      if (st.riichiSticks > 0) {
-        const ranks = getRankings(st);
-        st.players[ranks[0].seat].score += st.riichiSticks * 1000;
-        st.riichiSticks = 0;
-      }
-      st.gameOver = true;
-    }
-  }
-
-  async runRound(sid: number): Promise<RoundResult | null> {
-    const st = this.state;
-    startNewRound(st);
-    this.emitRender({ event: 'round_start' });
-
-    let roundResult: RoundResult | null = null;
-    let guardSteps = 0;
-
-    while (!st.roundOver && this.isActive(sid)) {
-      if (++guardSteps > 500) {
-        throw new Error('FSM infinite loop guard triggered');
-      }
-
-      if (st.phase === 'TURN_START') {
-        st.canSelfKan = true;
-        st.isFromCall = false;
-        st.isRinshan = false;
-        st.phase = 'DRAW';
-      } else if (st.phase === 'DRAW') {
-        if (getRemainingDraws(st) <= 0) {
-          roundResult = this.applyExhaustiveDraw();
-          st.roundOver = true;
-          st.phase = 'ROUND_END_CHECK';
-          continue;
-        }
-        const pDraw = st.players[st.turn];
-        const drawn = st.wall[st.drawCursor++];
-        pDraw.drawnTile = drawn;
-        pDraw.hand.push(drawn);
-        st.phase = 'SELF_ACTION_WAIT';
-        this.emitRender({ event: 'draw', seat: st.turn });
-        await this.emitVisualEvent(sid, { type: 'draw', seat: st.turn, tile: drawn });
-        if (!this.isActive(sid)) return null;
-      } else if (st.phase === 'RINSHAN_DRAW') {
-        const pRin = st.players[st.turn];
-        const rinTile = st.deadWall[st.kanCount];
-        st.kanCount++;
-        st.drawLimit--;
-        st.isRinshan = true;
-        st.isFromCall = false;
-        pRin.drawnTile = rinTile;
-        pRin.hand.push(rinTile);
-        st.phase = 'SELF_ACTION_WAIT';
-        this.emitRender({ event: 'rinshan_draw', seat: st.turn });
-        await this.emitVisualEvent(sid, {
-          type: 'draw',
-          seat: st.turn,
-          tile: rinTile,
-          isRinshan: true,
-        });
-        if (!this.isActive(sid)) return null;
-      } else if (st.phase === 'SELF_ACTION_WAIT') {
-        const seat = st.turn;
-        const player = st.players[seat];
-        const legal = this.getSelfLegalActions(seat);
-        const action = await this.requestSelfAction(sid, seat, legal);
-        if (!this.isActive(sid) || action.type === '__ABORT__') return null;
-
-        if (action.type === 'tsumo' && legal.canTsumo && legal.tsumoScore) {
-          await this.emitVisualEvent(sid, { type: 'call_banner', label: 'ツモ', seat });
-          if (!this.isActive(sid)) return null;
-          roundResult = this.applyTsumoWin(seat, legal.tsumoScore);
-          st.roundOver = true;
-          st.phase = 'ROUND_END_CHECK';
-          continue;
-        }
-
-        if (action.type === 'ankan' && legal.ankans.indexOf(action.tileId) !== -1) {
-          const kanTiles = player.hand.filter((t) => t.id === action.tileId);
-          player.hand = sortTiles(player.hand.filter((t) => t.id !== action.tileId));
-          player.drawnTile = null;
-          player.melds.push({ type: 'ankan', tiles: kanTiles, calledTile: null, from: seat });
-          st.anyCallOccurred = true;
-          this.clearAllIppatsu();
-          st.phase = 'RINSHAN_DRAW';
-          this.emitRender({ event: 'ankan', seat, tileId: action.tileId });
-          await this.emitVisualEvent(sid, { type: 'call_banner', label: 'カン', seat });
-          if (!this.isActive(sid)) return null;
-          continue;
-        }
-
-        if (action.type === 'kakan' && legal.kakans.indexOf(action.tileId) !== -1) {
-          let addIdx = -1;
-          for (let ki = 0; ki < player.hand.length; ki++) {
-            if (player.hand[ki].id === action.tileId) {
-              addIdx = ki;
-              break;
-            }
-          }
-          const addTile = player.hand.splice(addIdx, 1)[0];
-          player.hand = sortTiles(player.hand);
-          player.drawnTile = null;
-          for (let mi = 0; mi < player.melds.length; mi++) {
-            if (player.melds[mi].type === 'pon' && player.melds[mi].tiles[0].id === action.tileId) {
-              player.melds[mi].type = 'kakan';
-              player.melds[mi].tiles.push(addTile);
-              break;
-            }
-          }
-          st.lastDiscard = { seat, tile: addTile, isRiichiDeclare: false, isKakan: true };
-          st.phase = 'CHANKAN_CHECK';
-          this.emitRender({ event: 'kakan', seat, tile: addTile });
-          await this.emitVisualEvent(sid, { type: 'call_banner', label: 'カン', seat });
-          if (!this.isActive(sid)) return null;
-          continue;
-        }
-
-        const isRiichiDecl =
-          action.type === 'riichi' &&
-          legal.riichiDiscards.some((t) => t.uid === action.tile.uid);
-        let chosenTile =
-          (action.type === 'discard' || action.type === 'riichi') && action.tile
-            ? action.tile
-            : legal.discards[0];
-        let hIdx = -1;
-        for (let di = 0; di < player.hand.length; di++) {
-          if (player.hand[di].uid === chosenTile.uid) {
-            hIdx = di;
-            break;
-          }
-        }
-        if (hIdx === -1) {
-          chosenTile = legal.discards[0];
-          hIdx = player.hand.indexOf(chosenTile);
-        }
-
-        const isTsumogiri = !!(player.drawnTile && player.drawnTile.uid === chosenTile.uid);
-        player.hand.splice(hIdx, 1);
-        player.hand = sortTiles(player.hand);
-        player.drawnTile = null;
-
-        if (player.isRiichi) {
-          player.ippatsu = false;
-        }
-
-        const isSideways = isRiichiDecl || !!player.riichiSidewaysPending;
-        if (player.riichiSidewaysPending) player.riichiSidewaysPending = false;
-
-        const discardIndex = player.discards.length;
-        const sourceWorldPos =
-          (action.type === 'discard' || action.type === 'riichi')
-            ? action.sourceWorldPos || null
-            : null;
-
-        if (isRiichiDecl) {
-          const isDoubleRiichi = player.discards.length === 0 && !st.anyCallOccurred;
-          await this.emitVisualEvent(sid, {
-            type: 'riichi_declare',
-            seat,
-            isDoubleRiichi,
-          });
-          if (!this.isActive(sid)) return null;
-        }
-
-        this.emitRender({ event: 'discard_flight_start', seat, tile: chosenTile });
-
-        await this.emitVisualEvent(sid, {
-          type: 'discard',
-          seat,
-          tile: chosenTile,
-          discardIndex,
-          isRiichiDeclare: isSideways,
-          sourceWorldPos,
-        });
-        if (!this.isActive(sid)) return null;
-
-        player.discards.push({
-          tile: chosenTile,
-          isTsumogiri,
-          isRiichiDeclare: isSideways,
-          calledBy: null,
-        });
-        st.discardSequence.push({
-          seat,
-          tileId: chosenTile.id,
-          roundDiscardIdx: st.discardSequence.length,
-        });
-        st.lastDiscard = {
-          seat,
-          tile: chosenTile,
-          index: discardIndex,
-          isRiichiDeclare: isRiichiDecl,
-          isSideways,
-          isKakan: false,
-        };
-        st.isFromCall = false;
-        st.isRinshan = false;
-        st.phase = 'DISCARD_CLAIM_CHECK';
-        this.emitRender({ event: 'discard', seat, tile: chosenTile, isRiichiDeclare: isRiichiDecl });
-      } else if (st.phase === 'CHANKAN_CHECK' && st.lastDiscard) {
-        const kSeat = st.lastDiscard.seat;
-        const kTile = st.lastDiscard.tile;
-        const chankanRons: number[] = [];
-        for (let cs = 1; cs <= 3; cs++) {
-          const tSeat = (kSeat + cs) % 4;
-          const cOpt = this.getClaimOptionsForSeat(tSeat, kSeat, kTile, true);
-          if (!cOpt.canRon) continue;
-          const cAct = await this.requestClaimAction(sid, tSeat, cOpt);
-          if (!this.isActive(sid) || cAct.type === '__ABORT__') return null;
-          if (cAct.type === 'ron') {
-            chankanRons.push(tSeat);
-          } else {
-            if (st.players[tSeat].isRiichi) st.players[tSeat].isRiichiFuriten = true;
-            else st.players[tSeat].isTempFuriten = true;
-          }
-        }
-        if (chankanRons.length > 0) {
-          await this.emitVisualEvent(sid, {
-            type: 'call_banner',
-            label: 'ロン',
-            seat: chankanRons[0],
-            seats: chankanRons.slice(),
-          });
-          if (!this.isActive(sid)) return null;
-          roundResult = this.applyRonWins(chankanRons, kSeat, kTile, true);
-          st.roundOver = true;
-          st.phase = 'ROUND_END_CHECK';
-        } else {
-          st.anyCallOccurred = true;
-          this.clearAllIppatsu();
-          st.phase = 'RINSHAN_DRAW';
-        }
-      } else if (st.phase === 'DISCARD_CLAIM_CHECK' && st.lastDiscard) {
-        const dSeat = st.lastDiscard.seat;
-        const dTile = st.lastDiscard.tile;
-        const dIndex = st.lastDiscard.index ?? 0;
-        const wasRiichiDecl = st.lastDiscard.isRiichiDeclare;
-        const wasSideways = !!st.lastDiscard.isSideways;
-
-        const claimResponses: Array<{
-          seat: number;
-          resp: ClaimAction;
-          opts: ClaimOptions;
-        }> = [];
-
-        for (let offset = 1; offset <= 3; offset++) {
-          const oSeat = (dSeat + offset) % 4;
-          const opts = this.getClaimOptionsForSeat(oSeat, dSeat, dTile, false);
-          const hasAnyOpt =
-            opts.canRon ||
-            opts.ponOptions.length > 0 ||
-            opts.minkanOptions.length > 0 ||
-            opts.chiOptions.length > 0;
-          if (!hasAnyOpt) continue;
-
-          const resp = await this.requestClaimAction(sid, oSeat, opts);
-          if (!this.isActive(sid) || resp.type === '__ABORT__') return null;
-
-          if (opts.canRon && resp.type !== 'ron') {
-            if (st.players[oSeat].isRiichi) st.players[oSeat].isRiichiFuriten = true;
-            else st.players[oSeat].isTempFuriten = true;
-          }
-          claimResponses.push({ seat: oSeat, resp, opts });
-        }
-
-        const ronSeats = claimResponses
-          .filter((c) => c.resp.type === 'ron' && c.opts.canRon)
-          .map((c) => c.seat);
-
-        if (ronSeats.length > 0) {
-          await this.emitVisualEvent(sid, {
-            type: 'call_banner',
-            label: 'ロン',
-            seat: ronSeats[0],
-            seats: ronSeats.slice(),
-          });
-          if (!this.isActive(sid)) return null;
-          roundResult = this.applyRonWins(ronSeats, dSeat, dTile, false);
-          st.roundOver = true;
-          st.phase = 'ROUND_END_CHECK';
-          continue;
-        }
-
-        const discarder = st.players[dSeat];
-        discarder.isTempFuriten = false;
-        if (wasRiichiDecl) {
-          discarder.score -= 1000;
-          st.riichiSticks++;
-          discarder.isRiichi = true;
-          discarder.ippatsu = true;
-          discarder.riichiDiscardsSnapshot = st.discardSequence.length;
-          if (discarder.discards.length === 1 && !st.anyCallOccurred) {
-            discarder.isDoubleRiichi = true;
-          }
-          this.emitRender({ event: 'riichi_confirmed', seat: dSeat });
-          await this.emitVisualEvent(sid, {
-            type: 'riichi',
-            seat: dSeat,
-            isDoubleRiichi: discarder.isDoubleRiichi,
-          });
-          if (!this.isActive(sid)) return null;
-        }
-
-        let ponOrKan: { seat: number; resp: ClaimAction } | null = null;
-        let chiClaim: { seat: number; resp: ClaimAction } | null = null;
-        for (let cr = 0; cr < claimResponses.length; cr++) {
-          const item = claimResponses[cr];
-          if ((item.resp.type === 'pon' || item.resp.type === 'minkan') && !ponOrKan) {
-            ponOrKan = item;
-          } else if (item.resp.type === 'chi' && !chiClaim) {
-            chiClaim = item;
-          }
-        }
-
-        const chosenClaim = ponOrKan || chiClaim;
-        if (
-          chosenClaim &&
-          (chosenClaim.resp.type === 'pon' ||
-            chosenClaim.resp.type === 'minkan' ||
-            chosenClaim.resp.type === 'chi')
-        ) {
-          const cSeat = chosenClaim.seat;
-          const cPlayer = st.players[cSeat];
-          const cType = chosenClaim.resp.type;
-          const consume = chosenClaim.resp.tiles;
-          const uids: Record<number, boolean> = {};
-          for (let u = 0; u < consume.length; u++) uids[consume[u].uid] = true;
-          cPlayer.hand = sortTiles(cPlayer.hand.filter((t) => !uids[t.uid]));
-          cPlayer.melds.push({
-            type: cType,
-            tiles: sortTiles(consume.concat([dTile])),
-            calledTile: dTile,
-            from: dSeat,
-          });
-          discarder.discards[dIndex].calledBy = cSeat;
-          if (wasSideways) {
-            discarder.riichiSidewaysPending = true;
-          }
-
-          st.anyCallOccurred = true;
-          this.clearAllIppatsu();
-          st.turn = cSeat;
-          if (cType === 'minkan') {
-            st.phase = 'RINSHAN_DRAW';
-          } else {
-            st.isFromCall = true;
-            st.phase = 'SELF_ACTION_WAIT';
-          }
-          const callLabel = cType === 'pon' ? 'ポン' : cType === 'chi' ? 'チー' : 'カン';
-          this.emitRender({ event: cType, seat: cSeat, from: dSeat, tile: dTile });
-          await this.emitVisualEvent(sid, {
-            type: 'call_banner',
-            label: callLabel,
-            seat: cSeat,
-          });
-          if (!this.isActive(sid)) return null;
-        } else {
-          st.turn = (dSeat + 1) % 4;
-          st.phase = 'TURN_START';
-        }
-      }
-    }
-
-    if (!this.isActive(sid) || !roundResult) return null;
-
-    st.lastRoundResult = roundResult;
-    this.advanceAfterRound(roundResult);
-    this.emitRender({ event: 'round_end', result: roundResult });
-    await this.emitVisualEvent(sid, { type: 'round_end', result: roundResult });
-    if (!this.isActive(sid)) return null;
-
-    if (typeof this.cb.onRoundEnd === 'function') {
-      await this.cb.onRoundEnd(st, roundResult);
-    }
-
-    return roundResult;
-  }
-
-  async runGame(): Promise<GameState> {
-    const sid = this.sessionId;
-    let guardRounds = 0;
-    while (!this.state.gameOver && this.isActive(sid)) {
-      if (++guardRounds > 120) {
-        throw new Error('Game round limit guard triggered');
-      }
-      await this.runRound(sid);
-    }
-    if (this.isActive(sid) && typeof this.cb.onGameEnd === 'function') {
-      this.cb.onGameEnd(this.state);
-    }
-    return this.state;
-  }
-}
+import { GameState, getRankings } from './rules';
+import type { MatchTempo } from './engine';
+
+export {
+  GameEngine,
+  getTempoDelayMs,
+  type ClaimPromptKind,
+  type EngineCallbacks,
+  type HumanPromptPayload,
+  type MatchTempo,
+  type ParallelClaimCandidate,
+  type RenderExtra,
+  type VisualEvent,
+} from './engine';
 
 // ============================================================================
 // 6. Web Audio Procedural Foley & Parlor Sound Synthesis
 // ============================================================================
 
-class MahjongAudio {
+export class MahjongAudio {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private muted = false;
@@ -1287,7 +250,7 @@ class MahjongAudio {
     oscMat.stop(now + 0.062);
   }
 
-  /** Stage 1 Riichi declaration: deep taiko thump + sharp call accent */
+  /** Stage 1 Riichi declaration: hyoshigi lead-in + booming taiko + cascading golden suzu/koto shimmer */
   playRiichiDeclare(isDoubleRiichi = false): void {
     const res = this.ensureContext();
     if (!res || res.ctx.state !== 'running') return;
@@ -1295,35 +258,30 @@ class MahjongAudio {
     const bus = this.acquireCinematicBus(c, out);
     const now = c.currentTime;
 
-    this.synthTaikoOn(c, bus, now, isDoubleRiichi ? 0.85 : 0.72, isDoubleRiichi ? 112 : 126);
+    // Crisp hyoshigi wooden clack accent
+    const clack = c.createOscillator();
+    clack.type = 'triangle';
+    clack.frequency.setValueAtTime(1820, now);
+    clack.frequency.exponentialRampToValueAtTime(1280, now + 0.036);
+    const gClack = c.createGain();
+    gClack.gain.setValueAtTime(0.24, now);
+    gClack.gain.exponentialRampToValueAtTime(0.0008, now + 0.042);
+    clack.connect(gClack);
+    gClack.connect(bus);
+    clack.start(now);
+    clack.stop(now + 0.048);
+
+    this.synthTaikoOn(c, bus, now + 0.015, isDoubleRiichi ? 0.92 : 0.78, isDoubleRiichi ? 110 : 124);
     if (isDoubleRiichi) {
-      this.synthTaikoOn(c, bus, now + 0.13, 0.88, 98);
+      this.synthTaikoOn(c, bus, now + 0.14, 0.96, 94);
     }
 
-    // Crisp metallic suzu / kane glint (D5 + A5 + D6 harmonic shimmer)
-    const tones = isDoubleRiichi ? [587.33, 880.0, 1174.66] : [587.33, 880.0];
+    // Crisp metallic suzu / koto harmonic cascade (D5 -> A5 -> D6 -> E6)
+    const tones = isDoubleRiichi
+      ? [587.33, 880.0, 1174.66, 1318.51]
+      : [587.33, 880.0, 1174.66];
     for (let i = 0; i < tones.length; i++) {
-      const t = now + 0.03 + i * 0.055;
-      const o = c.createOscillator();
-      o.type = 'sine';
-      o.frequency.setValueAtTime(tones[i], t);
-      const oHarm = c.createOscillator();
-      oHarm.type = 'triangle';
-      oHarm.frequency.setValueAtTime(tones[i] * 2.01, t);
-      const g = c.createGain();
-      g.gain.setValueAtTime(0.15, t);
-      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.34);
-      const gH = c.createGain();
-      gH.gain.setValueAtTime(0.045, t);
-      gH.gain.exponentialRampToValueAtTime(0.0008, t + 0.18);
-      o.connect(g);
-      oHarm.connect(gH);
-      g.connect(bus);
-      gH.connect(bus);
-      o.start(t);
-      oHarm.start(t);
-      o.stop(t + 0.36);
-      oHarm.stop(t + 0.2);
+      this.synthKotoPluckOn(c, bus, now + 0.035 + i * 0.048, tones[i], 0.16, 0.44);
     }
   }
 
@@ -1452,52 +410,34 @@ class MahjongAudio {
     }
 
     if (kind === 'ron') {
-      // Sharp shamisen/hyoshigi crack + booming taiko hit
-      this.synthTaikoOn(c, bus, now, 0.9, 118);
+      // Sharp shamisen/katana-zing crack + booming double-body taiko hit + metallic harmonic chord
+      this.synthTaikoOn(c, bus, now, 0.96, 114);
+      this.synthTaikoOn(c, bus, now + 0.09, 0.56, 84);
       const crack = c.createBufferSource();
       crack.buffer = this.getNoiseBuffer(c);
       const bp = c.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(2100, now);
-      bp.Q.setValueAtTime(1.8, now);
+      bp.frequency.setValueAtTime(2600, now);
+      bp.frequency.exponentialRampToValueAtTime(1400, now + 0.09);
+      bp.Q.setValueAtTime(2.2, now);
       const gc = c.createGain();
-      gc.gain.setValueAtTime(0.32, now);
-      gc.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+      gc.gain.setValueAtTime(0.36, now);
+      gc.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
       crack.connect(bp);
       bp.connect(gc);
       gc.connect(bus);
       crack.start(now);
-      crack.stop(now + 0.055);
+      crack.stop(now + 0.095);
 
-      const chord = [587.33, 880.0];
-      for (const f of chord) {
-        const o = c.createOscillator();
-        o.type = 'triangle';
-        o.frequency.setValueAtTime(f, now + 0.02);
-        const g = c.createGain();
-        g.gain.setValueAtTime(0.14, now + 0.02);
-        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.34);
-        o.connect(g);
-        g.connect(bus);
-        o.start(now + 0.02);
-        o.stop(now + 0.36);
-      }
+      this.synthKotoPluckOn(c, bus, now + 0.015, 587.33, 0.17, 0.42);
+      this.synthKotoPluckOn(c, bus, now + 0.04, 880.0, 0.16, 0.48);
+      this.synthKotoPluckOn(c, bus, now + 0.075, 1174.66, 0.14, 0.52);
     } else {
-      // Tsumo: resonant taiko + luminous rising koto arpeggio
-      this.synthTaikoOn(c, bus, now, 0.82, 128);
-      const notes = [440.0, 587.33, 783.99, 1174.66];
+      // Tsumo: resonant taiko + sparkling 5-note rising celestial koto flourish
+      this.synthTaikoOn(c, bus, now, 0.88, 126);
+      const notes = [440.0, 587.33, 659.25, 880.0, 1174.66];
       for (let i = 0; i < notes.length; i++) {
-        const t = now + 0.03 + i * 0.045;
-        const o = c.createOscillator();
-        o.type = 'triangle';
-        o.frequency.setValueAtTime(notes[i], t);
-        const g = c.createGain();
-        g.gain.setValueAtTime(0.13, t);
-        g.gain.exponentialRampToValueAtTime(0.0008, t + 0.32);
-        o.connect(g);
-        g.connect(bus);
-        o.start(t);
-        o.stop(t + 0.34);
+        this.synthKotoPluckOn(c, bus, now + 0.025 + i * 0.042, notes[i], 0.155, 0.46);
       }
     }
   }
@@ -1670,6 +610,109 @@ class MahjongAudio {
     this.synthTaikoOn(c, out, c.currentTime + timeOffset, volume);
   }
 
+  /** Plucked Japanese Koto string with bright initial harmonic transient + warm body decay */
+  private synthKotoPluckOn(
+    c: AudioContext,
+    target: AudioNode,
+    atTime: number,
+    freq: number,
+    volume = 0.16,
+    duration = 0.52,
+  ): void {
+    const osc = c.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq * 1.006, atTime);
+    osc.frequency.exponentialRampToValueAtTime(freq, atTime + 0.035);
+
+    const overtone = c.createOscillator();
+    overtone.type = 'sine';
+    overtone.frequency.setValueAtTime(freq * 2.0, atTime);
+
+    const lp = c.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(Math.min(5400, freq * 5.2), atTime);
+    lp.frequency.exponentialRampToValueAtTime(Math.max(680, freq * 1.4), atTime + duration);
+
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.0008, atTime);
+    g.gain.linearRampToValueAtTime(volume, atTime + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0008, atTime + duration);
+
+    const gOver = c.createGain();
+    gOver.gain.setValueAtTime(volume * 0.34, atTime);
+    gOver.gain.exponentialRampToValueAtTime(0.0008, atTime + duration * 0.42);
+
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(target);
+    overtone.connect(gOver);
+    gOver.connect(target);
+
+    osc.start(atTime);
+    overtone.start(atTime);
+    osc.stop(atTime + duration + 0.04);
+    overtone.stop(atTime + duration * 0.45 + 0.03);
+  }
+
+  /** Ethereal Gagaku Sho bamboo-organ fifth/octave harmonic bloom */
+  private synthShoChordOn(
+    c: AudioContext,
+    target: AudioNode,
+    atTime: number,
+    freqs: readonly number[],
+    volume = 0.06,
+    duration = 1.45,
+  ): void {
+    for (let i = 0; i < freqs.length; i++) {
+      const o = c.createOscillator();
+      o.type = i % 2 === 0 ? 'sine' : 'triangle';
+      o.frequency.setValueAtTime(freqs[i], atTime);
+      const lp = c.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(2200, atTime);
+      const g = c.createGain();
+      const peak = volume / Math.sqrt(freqs.length);
+      g.gain.setValueAtTime(0.0005, atTime);
+      g.gain.linearRampToValueAtTime(peak, atTime + 0.24);
+      g.gain.exponentialRampToValueAtTime(0.0005, atTime + duration);
+      o.connect(lp);
+      lp.connect(g);
+      g.connect(target);
+      o.start(atTime);
+      o.stop(atTime + duration + 0.05);
+    }
+  }
+
+  /** Deep ceremonial temple Bonsho bell with slightly detuned metallic partials */
+  private synthBonshoGongOn(
+    c: AudioContext,
+    target: AudioNode,
+    atTime: number,
+    baseFreq = 146.83,
+    volume = 0.16,
+    duration = 1.9,
+  ): void {
+    const partials = [
+      { ratio: 1.0, amp: 1.0, dec: 1.0 },
+      { ratio: 2.003, amp: 0.56, dec: 0.85 },
+      { ratio: 2.996, amp: 0.34, dec: 0.72 },
+      { ratio: 4.18, amp: 0.2, dec: 0.54 },
+      { ratio: 5.95, amp: 0.12, dec: 0.38 },
+    ];
+    for (const p of partials) {
+      const o = c.createOscillator();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(baseFreq * p.ratio, atTime);
+      const g = c.createGain();
+      g.gain.setValueAtTime(volume * p.amp, atTime);
+      g.gain.exponentialRampToValueAtTime(0.0004, atTime + duration * p.dec);
+      o.connect(g);
+      g.connect(target);
+      o.start(atTime);
+      o.stop(atTime + duration * p.dec + 0.05);
+    }
+  }
+
   playManganFanfare(): void {
     const res = this.ensureContext();
     if (!res || res.ctx.state !== 'running') return;
@@ -1677,28 +720,50 @@ class MahjongAudio {
     const bus = this.acquireCinematicBus(c, out);
     const now = c.currentTime;
 
-    this.synthTaikoOn(c, bus, now, 0.62, 122);
-    this.synthTaikoOn(c, bus, now + 0.16, 0.76, 108);
+    this.synthTaikoOn(c, bus, now, 0.66, 122);
+    this.synthTaikoOn(c, bus, now + 0.15, 0.82, 106);
 
-    const notes = [293.66, 329.63, 440.0, 587.33, 659.25];
+    const notes = [293.66, 329.63, 440.0, 587.33, 659.25, 880.0];
     for (let i = 0; i < notes.length; i++) {
-      const t = now + 0.24 + i * 0.088;
-      const osc = c.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(notes[i], t);
-      const lp = c.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(2400, t);
-      lp.frequency.exponentialRampToValueAtTime(780, t + 0.52);
-      const g = c.createGain();
-      g.gain.setValueAtTime(0.18, t);
-      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.54);
-      osc.connect(lp);
-      lp.connect(g);
-      g.connect(bus);
-      osc.start(t);
-      osc.stop(t + 0.58);
+      this.synthKotoPluckOn(c, bus, now + 0.21 + i * 0.072, notes[i], 0.17, 0.58);
     }
+    this.synthShoChordOn(c, bus, now + 0.28, [293.66, 440.0, 587.33], 0.075, 1.05);
+  }
+
+  playHanemanFanfare(): void {
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
+    const bus = this.acquireCinematicBus(c, out);
+    const now = c.currentTime;
+
+    // Electric thunder crack transient
+    const crack = c.createBufferSource();
+    crack.buffer = this.getNoiseBuffer(c);
+    const hp = c.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(2400, now);
+    hp.frequency.exponentialRampToValueAtTime(520, now + 0.28);
+    hp.Q.setValueAtTime(1.8, now);
+    const gCrack = c.createGain();
+    gCrack.gain.setValueAtTime(0.32, now);
+    gCrack.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+    crack.connect(hp);
+    hp.connect(gCrack);
+    gCrack.connect(bus);
+    crack.start(now);
+    crack.stop(now + 0.35);
+
+    // Sharp twin thunder taiko strikes
+    this.synthTaikoOn(c, bus, now + 0.02, 0.72, 128);
+    this.synthTaikoOn(c, bus, now + 0.16, 0.88, 98);
+
+    // High-voltage soaring Miyako-bushi / Yo scale koto flash
+    const notes = [329.63, 440.0, 587.33, 659.25, 880.0, 1046.5];
+    for (let i = 0; i < notes.length; i++) {
+      this.synthKotoPluckOn(c, bus, now + 0.2 + i * 0.062, notes[i], 0.18, 0.62);
+    }
+    this.synthShoChordOn(c, bus, now + 0.26, [329.63, 440.0, 659.25, 880.0], 0.085, 1.2);
   }
 
   playBaimanFanfare(): void {
@@ -1708,23 +773,63 @@ class MahjongAudio {
     const bus = this.acquireCinematicBus(c, out);
     const now = c.currentTime;
 
-    this.synthTaikoOn(c, bus, now, 0.72, 118);
-    this.synthTaikoOn(c, bus, now + 0.14, 0.82, 104);
-    this.synthTaikoOn(c, bus, now + 0.29, 0.9, 96);
+    // Roaring crimson flame whoosh
+    const flame = c.createBufferSource();
+    flame.buffer = this.getNoiseBuffer(c);
+    const lp = c.createBiquadFilter();
+    lp.type = 'bandpass';
+    lp.frequency.setValueAtTime(420, now);
+    lp.frequency.exponentialRampToValueAtTime(1350, now + 0.24);
+    lp.Q.setValueAtTime(0.9, now);
+    const gFlame = c.createGain();
+    gFlame.gain.setValueAtTime(0.01, now);
+    gFlame.gain.linearRampToValueAtTime(0.24, now + 0.14);
+    gFlame.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
+    flame.connect(lp);
+    lp.connect(gFlame);
+    gFlame.connect(bus);
+    flame.start(now);
+    flame.stop(now + 0.58);
 
-    const chord = [293.66, 440.0, 587.33, 659.25, 880.0];
+    this.synthTaikoOn(c, bus, now, 0.72, 120);
+    this.synthTaikoOn(c, bus, now + 0.13, 0.84, 104);
+    this.synthTaikoOn(c, bus, now + 0.27, 0.94, 94);
+    this.synthBonshoGongOn(c, bus, now + 0.27, 146.83, 0.11, 1.35);
+
+    const chord = [293.66, 440.0, 587.33, 659.25, 880.0, 1174.66];
     for (let i = 0; i < chord.length; i++) {
-      const t = now + 0.34 + i * 0.075;
-      const osc = c.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(chord[i], t);
-      const g = c.createGain();
-      g.gain.setValueAtTime(0.19, t);
-      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.65);
-      osc.connect(g);
-      g.connect(bus);
-      osc.start(t);
-      osc.stop(t + 0.68);
+      this.synthKotoPluckOn(c, bus, now + 0.31 + i * 0.066, chord[i], 0.185, 0.72);
+    }
+    this.synthShoChordOn(c, bus, now + 0.34, [293.66, 440.0, 587.33, 659.25, 880.0], 0.095, 1.35);
+  }
+
+  playSanbaimanFanfare(): void {
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
+    const bus = this.acquireCinematicBus(c, out);
+    const now = c.currentTime;
+
+    // Ascending twin-dragon taiko cadence
+    this.synthTaikoOn(c, bus, now, 0.7, 124);
+    this.synthTaikoOn(c, bus, now + 0.12, 0.82, 108);
+    this.synthTaikoOn(c, bus, now + 0.24, 0.94, 92);
+
+    // Resonant Bonsho bell + luminous aurora Sho cluster
+    this.synthBonshoGongOn(c, bus, now + 0.25, 164.81, 0.15, 1.75);
+    this.synthShoChordOn(
+      c,
+      bus,
+      now + 0.28,
+      [293.66, 440.0, 587.33, 659.25, 880.0, 1174.66],
+      0.105,
+      1.65,
+    );
+
+    // Soaring 7-note dual-dragon koto cascade
+    const notes = [293.66, 392.0, 440.0, 587.33, 783.99, 880.0, 1174.66];
+    for (let i = 0; i < notes.length; i++) {
+      this.synthKotoPluckOn(c, bus, now + 0.3 + i * 0.064, notes[i], 0.19, 0.82);
     }
   }
 
@@ -1735,39 +840,42 @@ class MahjongAudio {
     const bus = this.acquireCinematicBus(c, out);
     const now = c.currentTime;
 
-    this.synthTaikoOn(c, bus, now, 0.68, 122);
-    this.synthTaikoOn(c, bus, now + 0.13, 0.78, 106);
-    this.synthTaikoOn(c, bus, now + 0.26, 0.92, 92);
+    // Imperial 4-strike escalating taiko cadence
+    this.synthTaikoOn(c, bus, now, 0.68, 126);
+    this.synthTaikoOn(c, bus, now + 0.12, 0.8, 112);
+    this.synthTaikoOn(c, bus, now + 0.24, 0.9, 98);
+    this.synthTaikoOn(c, bus, now + 0.34, 1.0, 86);
 
-    // Ceremonial temple gong chord
-    const gongFreqs = [293.66, 440.0, 587.33, 880.0];
-    for (let i = 0; i < gongFreqs.length; i++) {
-      const o = c.createOscillator();
-      o.type = 'sine';
-      o.frequency.setValueAtTime(gongFreqs[i], now + 0.32);
-      const g = c.createGain();
-      g.gain.setValueAtTime(0.13 / (i + 1), now + 0.32);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 1.55);
-      o.connect(g);
-      g.connect(bus);
-      o.start(now + 0.32);
-      o.stop(now + 1.6);
-    }
+    // Majestic temple Bonsho gong + shimmering Gagaku Sho aura
+    this.synthBonshoGongOn(c, bus, now + 0.34, 146.83, 0.18, 2.0);
+    this.synthShoChordOn(
+      c,
+      bus,
+      now + 0.36,
+      [293.66, 440.0, 587.33, 659.25, 880.0, 1174.66],
+      0.115,
+      1.85,
+    );
 
-    // Imperial pentatonic ascent
-    const fanfare = [440.0, 587.33, 659.25, 880.0, 1174.66];
+    // Soaring 7-note royal Koto cascade
+    const fanfare = [293.66, 440.0, 587.33, 659.25, 880.0, 1174.66, 1318.51];
     for (let i = 0; i < fanfare.length; i++) {
-      const t = now + 0.38 + i * 0.1;
-      const osc = c.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(fanfare[i], t);
-      const g = c.createGain();
-      g.gain.setValueAtTime(0.2, t);
-      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.7);
-      osc.connect(g);
-      g.connect(bus);
-      osc.start(t);
-      osc.stop(t + 0.74);
+      this.synthKotoPluckOn(c, bus, now + 0.38 + i * 0.078, fanfare[i], 0.2, 0.88);
+    }
+  }
+
+  /** Heavy calligraphic brush-stamp slam hit synchronized with Act 2 giant rank splash */
+  playRankStampImpact(intensity: 1 | 2 | 3 = 2): void {
+    const res = this.ensureContext();
+    if (!res || res.ctx.state !== 'running') return;
+    const { ctx: c, out } = res;
+    const bus = this.acquireCinematicBus(c, out);
+    const now = c.currentTime;
+    const vol = intensity === 3 ? 0.96 : intensity === 2 ? 0.82 : 0.68;
+    const pitch = intensity === 3 ? 88 : intensity === 2 ? 102 : 114;
+    this.synthTaikoOn(c, bus, now, vol, pitch);
+    if (intensity >= 2) {
+      this.synthBonshoGongOn(c, bus, now + 0.02, intensity === 3 ? 130.81 : 164.81, 0.11, 1.15);
     }
   }
 
@@ -1818,13 +926,21 @@ class MahjongAudio {
     }
   }
 
-  playWinCue(cue: 'win' | 'mangan' | 'baiman' | 'yakuman' | 'deal_in' | 'other_win'): void {
+  playWinCue(
+    cue: 'win' | 'mangan' | 'haneman' | 'baiman' | 'sanbaiman' | 'yakuman' | 'deal_in' | 'other_win',
+  ): void {
     switch (cue) {
       case 'yakuman':
         this.playYakumanSpecial();
         break;
+      case 'sanbaiman':
+        this.playSanbaimanFanfare();
+        break;
       case 'baiman':
         this.playBaimanFanfare();
+        break;
+      case 'haneman':
+        this.playHanemanFanfare();
         break;
       case 'mangan':
         this.playManganFanfare();
@@ -1843,7 +959,7 @@ class MahjongAudio {
 
   setVolume(val: number): void {
     this.volume = Math.max(0, Math.min(1, Number.isFinite(val) ? val : 0.78));
-    if (this.masterGain && this.ctx) {
+    if (this.masterGain && this.ctx && !this.muted) {
       this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.015);
     }
   }
@@ -1854,6 +970,18 @@ class MahjongAudio {
 
   setMuted(val: boolean): void {
     this.muted = val;
+    if (val) {
+      this.stopCinematicSfx();
+      if (this.masterGain && this.ctx) {
+        const now = this.ctx.currentTime;
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setValueAtTime(0, now);
+      }
+    } else if (this.masterGain && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setValueAtTime(this.volume, now);
+    }
   }
 
   isMuted(): boolean {

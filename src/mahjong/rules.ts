@@ -1,4 +1,4 @@
-import type { ScoreResult } from './scoring';
+import type { ScoreResult } from './scoring.ts';
 
 // ============================================================================
 // 1. Tile Definitions, Constants & Pure Helpers
@@ -101,12 +101,49 @@ export function isGreenTile(id: number): boolean {
   return id === 19 || id === 20 || id === 21 || id === 23 || id === 25 || id === 32;
 }
 
-export function isTileDora(tile: Tile, doraIndicators: Tile[]): boolean {
-  if (tile.isRed) return true;
+export function countTileDoraValue(tile: Tile, doraIndicators: Tile[]): number {
+  let val = tile.isRed ? 1 : 0;
   for (let i = 0; i < doraIndicators.length; i++) {
-    if (NEXT_TILE[doraIndicators[i].id] === tile.id) return true;
+    if (NEXT_TILE[doraIndicators[i].id] === tile.id) val++;
   }
-  return false;
+  return val;
+}
+
+export function isTileDora(tile: Tile, doraIndicators: Tile[]): boolean {
+  return countTileDoraValue(tile, doraIndicators) > 0;
+}
+
+export function countDistinctYaochu(hand: Tile[]): number {
+  const seen = new Uint8Array(34);
+  let count = 0;
+  for (let i = 0; i < hand.length; i++) {
+    const id = hand[i].id;
+    if (isTerminalOrHonor(id) && !seen[id]) {
+      seen[id] = 1;
+      count++;
+    }
+  }
+  return count;
+}
+
+export function getKuikaeForbiddenIds(
+  callType: 'pon' | 'chi',
+  calledTileId: number,
+  consumeTiles: Tile[],
+): number[] {
+  const forbidden: number[] = [calledTileId];
+  if (callType !== 'chi' || consumeTiles.length !== 2 || !isNumberTile(calledTileId)) {
+    return forbidden;
+  }
+  const a = Math.min(consumeTiles[0].id, consumeTiles[1].id);
+  const b = Math.max(consumeTiles[0].id, consumeTiles[1].id);
+  const num = calledTileId % 9;
+  if (a === calledTileId + 1 && b === calledTileId + 2 && num + 3 <= 8) {
+    forbidden.push(calledTileId + 3);
+  } else if (a === calledTileId - 2 && b === calledTileId - 1 && num - 3 >= 0) {
+    forbidden.push(calledTileId - 3);
+  }
+  return forbidden;
 }
 
 export function compareTiles(a: Tile, b: Tile): number {
@@ -216,6 +253,9 @@ export interface GameRules {
   tobi: boolean;
   agariYame: boolean;
   tenpaiYame: boolean;
+  multiYakuman: boolean;
+  immediateKanDora: boolean;
+  abortiveDraws: boolean;
 }
 
 export type MeldType = 'chi' | 'pon' | 'ankan' | 'minkan' | 'kakan';
@@ -260,6 +300,14 @@ export interface LastDiscardInfo {
   isRiichiDeclare: boolean;
   isSideways?: boolean;
   isKakan: boolean;
+  isAnkan?: boolean;
+}
+
+export interface PendingKanInfo {
+  type: 'ankan' | 'kakan';
+  seat: number;
+  tileId: number;
+  tile: Tile;
 }
 
 export interface DiscardSequenceEntry {
@@ -275,6 +323,7 @@ export type RoundPhase =
   | 'RINSHAN_DRAW'
   | 'SELF_ACTION_WAIT'
   | 'CHANKAN_CHECK'
+  | 'ANKAN_CHANKAN_CHECK'
   | 'DISCARD_CLAIM_CHECK'
   | 'ROUND_END_CHECK';
 
@@ -304,6 +353,7 @@ export type RoundResult =
       waitsBySeat: Record<number, number[]>;
       deltas: number[];
       dealerKept: boolean;
+      isAbortive?: boolean;
     };
 
 export interface GameState {
@@ -322,6 +372,13 @@ export interface GameState {
   drawCursor: number;
   drawLimit: number;
   kanCount: number;
+  revealedDoraCount: number;
+  pendingKanDora: number;
+  kanOwners: number[];
+  lastKanWasAnkan: boolean;
+  pendingSuukaikan: boolean;
+  pendingKan: PendingKanInfo | null;
+  forbiddenDiscardIds: number[];
   turn: number;
   phase: RoundPhase;
   isFromCall: boolean;
@@ -357,6 +414,9 @@ export const DEFAULT_RULES: GameRules = {
   tobi: true,
   agariYame: true,
   tenpaiYame: true,
+  multiYakuman: false,
+  immediateKanDora: true,
+  abortiveDraws: true,
 };
 
 export function createPlayer(
@@ -417,6 +477,13 @@ export function createGameState(options: CreateGameOptions = {}): GameState {
     drawCursor: 0,
     drawLimit: 122,
     kanCount: 0,
+    revealedDoraCount: 1,
+    pendingKanDora: 0,
+    kanOwners: [],
+    lastKanWasAnkan: false,
+    pendingSuukaikan: false,
+    pendingKan: null,
+    forbiddenDiscardIds: [],
     turn: 0,
     phase: 'IDLE',
     isFromCall: false,
@@ -433,13 +500,37 @@ export function createGameState(options: CreateGameOptions = {}): GameState {
   };
 }
 
+export function createMaskedTile(uid: number): Tile {
+  return { uid, id: -1, isRed: false };
+}
+
 export function startNewRound(state: GameState): GameState {
   const deck = shuffleDeck(createFullDeck(state.rules.redFives), state.rng);
+  // Assign non-sequential per-round shuffled UIDs so tile.uid never correlates with tile.id
+  const uidBase = 1000 + (state.roundCount + 1) * 200;
+  const uidPool: number[] = new Array(deck.length);
+  for (let i = 0; i < deck.length; i++) uidPool[i] = uidBase + i;
+  for (let i = uidPool.length - 1; i > 0; i--) {
+    const j = Math.floor(state.rng() * (i + 1));
+    const tmp = uidPool[i];
+    uidPool[i] = uidPool[j];
+    uidPool[j] = tmp;
+  }
+  for (let i = 0; i < deck.length; i++) {
+    deck[i] = { ...deck[i], uid: uidPool[i] };
+  }
   state.wall = deck.slice(0, 122);
   state.deadWall = deck.slice(122, 136);
   state.drawCursor = 0;
   state.drawLimit = 122;
   state.kanCount = 0;
+  state.revealedDoraCount = 1;
+  state.pendingKanDora = 0;
+  state.kanOwners = [];
+  state.lastKanWasAnkan = false;
+  state.pendingSuukaikan = false;
+  state.pendingKan = null;
+  state.forbiddenDiscardIds = [];
   state.turn = state.dealer;
   state.phase = 'TURN_START';
   state.isFromCall = false;
@@ -485,11 +576,19 @@ export function getRemainingDraws(state: GameState): number {
 }
 
 export function getDoraIndicators(state: GameState): Tile[] {
-  return state.deadWall.slice(4, 4 + 1 + state.kanCount);
+  const count =
+    typeof state.revealedDoraCount === 'number'
+      ? Math.max(1, Math.min(5, state.revealedDoraCount))
+      : Math.max(1, Math.min(5, 1 + state.kanCount));
+  return state.deadWall.slice(4, 4 + count);
 }
 
 export function getUraDoraIndicators(state: GameState): Tile[] {
-  return state.deadWall.slice(9, 9 + 1 + state.kanCount);
+  const count =
+    typeof state.revealedDoraCount === 'number'
+      ? Math.max(1, Math.min(5, state.revealedDoraCount))
+      : Math.max(1, Math.min(5, 1 + state.kanCount));
+  return state.deadWall.slice(9, 9 + count);
 }
 
 export function getSeatWind(state: GameState, seat: number): number {
@@ -611,73 +710,90 @@ function encodeSuit9(counts: Int8Array, offset: number): number {
 }
 
 function computeSuitPairs(arr: number[]): Array<[number, number]> {
-  const best: Record<number, number> = {};
+  const best: number[] = [-1, -1, -1, -1, -1];
+  let totalTiles = 0;
+  for (let i = 0; i < 9; i++) totalTiles += arr[i];
 
   function record(m: number, t: number): void {
-    if (best[m] === undefined || t > best[m]) {
-      best[m] = t;
+    const mc = m > 4 ? 4 : m;
+    const tc = t > 4 - mc ? 4 - mc : t;
+    if (tc > best[mc]) {
+      best[mc] = tc;
     }
   }
 
-  function searchTaatsu(idx: number, m: number, t: number): void {
-    while (idx < 9 && arr[idx] === 0) idx++;
-    if (idx >= 9) {
-      record(m, t);
+  function searchTaatsu(idx: number, m: number, t: number, remTiles: number, minKind: number): void {
+    const mc = m > 4 ? 4 : m;
+    const capT = 4 - mc;
+    if (t >= capT) {
+      record(mc, capT);
       return;
     }
-    if (arr[idx] >= 2) {
-      arr[idx] -= 2;
-      searchTaatsu(idx, m, t + 1);
-      arr[idx] += 2;
+    if (best[mc] >= 0 && t + (remTiles >> 1) <= best[mc]) {
+      return;
     }
-    if (idx + 1 < 9 && arr[idx + 1] >= 1) {
-      arr[idx]--;
-      arr[idx + 1]--;
-      searchTaatsu(idx, m, t + 1);
-      arr[idx]++;
-      arr[idx + 1]++;
+    let nextIdx = idx;
+    let kind = minKind;
+    while (nextIdx < 9 && arr[nextIdx] === 0) {
+      nextIdx++;
+      kind = 0;
     }
-    if (idx + 2 < 9 && arr[idx + 2] >= 1) {
-      arr[idx]--;
-      arr[idx + 2]--;
-      searchTaatsu(idx, m, t + 1);
-      arr[idx]++;
-      arr[idx + 2]++;
+    if (nextIdx >= 9) {
+      record(mc, t);
+      return;
     }
-    arr[idx]--;
-    searchTaatsu(idx, m, t);
-    arr[idx]++;
+    if (kind <= 0 && arr[nextIdx] >= 2) {
+      arr[nextIdx] -= 2;
+      searchTaatsu(nextIdx, mc, t + 1, remTiles - 2, 0);
+      arr[nextIdx] += 2;
+    }
+    if (kind <= 1 && nextIdx + 1 < 9 && arr[nextIdx + 1] >= 1) {
+      arr[nextIdx]--;
+      arr[nextIdx + 1]--;
+      searchTaatsu(nextIdx, mc, t + 1, remTiles - 2, 1);
+      arr[nextIdx]++;
+      arr[nextIdx + 1]++;
+    }
+    if (nextIdx + 2 < 9 && arr[nextIdx + 2] >= 1) {
+      arr[nextIdx]--;
+      arr[nextIdx + 2]--;
+      searchTaatsu(nextIdx, mc, t + 1, remTiles - 2, 2);
+      arr[nextIdx]++;
+      arr[nextIdx + 2]++;
+    }
+    searchTaatsu(nextIdx + 1, mc, t, remTiles - arr[nextIdx], 0);
   }
 
-  function searchMelds(idx: number, m: number): void {
+  function searchMelds(idx: number, m: number, remTiles: number): void {
     while (idx < 9 && arr[idx] === 0) idx++;
     if (idx >= 9) {
-      searchTaatsu(0, m, 0);
+      searchTaatsu(0, m, 0, remTiles, 0);
       return;
     }
     if (arr[idx] >= 3) {
       arr[idx] -= 3;
-      searchMelds(idx, m + 1);
+      searchMelds(idx, m + 1, remTiles - 3);
       arr[idx] += 3;
     }
     if (idx + 2 < 9 && arr[idx + 1] >= 1 && arr[idx + 2] >= 1) {
       arr[idx]--;
       arr[idx + 1]--;
       arr[idx + 2]--;
-      searchMelds(idx, m + 1);
+      searchMelds(idx, m + 1, remTiles - 3);
       arr[idx]++;
       arr[idx + 1]++;
       arr[idx + 2]++;
     }
-    searchMelds(idx + 1, m);
+    searchMelds(idx + 1, m, remTiles);
   }
 
-  searchMelds(0, 0);
+  searchMelds(0, 0, totalTiles);
 
   const pairs: Array<[number, number]> = [];
-  for (const mKey of Object.keys(best)) {
-    const mk = parseInt(mKey, 10);
-    pairs.push([mk, best[mk]]);
+  for (let mk = 0; mk <= 4; mk++) {
+    if (best[mk] >= 0) {
+      pairs.push([mk, best[mk]]);
+    }
   }
   return pairs;
 }
@@ -763,7 +879,11 @@ export function calcKokushiShanten(counts: Int8Array): number {
   return 13 - kinds - (hasPair ? 1 : 0);
 }
 
-export function calcShanten(counts: Int8Array, meldCount = 0): number {
+export function calcShanten(
+  counts: Int8Array,
+  meldCount = 0,
+  ownUsedCounts?: Int8Array,
+): number {
   const k = meldCount || 0;
   let best = calcStandardShanten(counts, k);
   if (k === 0) {
@@ -771,6 +891,25 @@ export function calcShanten(counts: Int8Array, meldCount = 0): number {
     if (cSh < best) best = cSh;
     const kSh = calcKokushiShanten(counts);
     if (kSh < best) best = kSh;
+  }
+  if (best === 0) {
+    let totalClosed = 0;
+    for (let i = 0; i < 34; i++) totalClosed += counts[i];
+    if (totalClosed === 13 - 3 * k) {
+      const used = ownUsedCounts ?? counts;
+      let hasRealWait = false;
+      for (let id = 0; id < 34; id++) {
+        if (used[id] >= 4 || counts[id] >= 4) continue;
+        counts[id]++;
+        const wins = isWinningHandCounts(counts, k);
+        counts[id]--;
+        if (wins) {
+          hasRealWait = true;
+          break;
+        }
+      }
+      if (!hasRealWait) return 1;
+    }
   }
   return best;
 }
@@ -848,7 +987,7 @@ function isChiitoitsu(counts: Int8Array): boolean {
   return pairs === 7;
 }
 
-function isKokushi(counts: Int8Array): number {
+export function isKokushi(counts: Int8Array): number {
   let pairId = -1;
   let total = 0;
   for (let i = 0; i < 34; i++) total += counts[i];

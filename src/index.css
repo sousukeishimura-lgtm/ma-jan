@@ -11,7 +11,7 @@
     overflow: hidden;
     background-color: #070b09;
     color: #efe9dc;
-    font-family: "Zen Kaku Gothic New", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", Meiryo, sans-serif;
+    font-family: "Zen Kaku Gothic New", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", "Meiryo", "Noto Sans CJK JP", system-ui, -apple-system, sans-serif;
     user-select: none;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -19,11 +19,11 @@
 }
 
 .font-serif-jp {
-  font-family: "Shippori Mincho", "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", Georgia, serif;
+  font-family: "Shippori Mincho", "Hiragino Mincho ProN", "Yu Mincho", "MS PMincho", "Noto Serif CJK JP", "Noto Serif JP", Georgia, serif;
 }
 
 .font-mono {
-  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
 }
 
 .tabular-nums {
@@ -219,44 +219,362 @@
   }
 }
 
+@keyframes waCutInFlash {
+  0% {
+    opacity: 0;
+  }
+  14% {
+    opacity: 0.92;
+  }
+  42% {
+    opacity: 0.44;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes waCutInEcho {
+  0% {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  20% {
+    opacity: 0.72;
+    transform: scale(1.04);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.42);
+  }
+}
+
+@keyframes waSealSlam {
+  0% {
+    opacity: 0;
+    transform: scale(2.15) rotate(-14deg);
+  }
+  48% {
+    opacity: 1;
+    transform: scale(0.92) rotate(3deg);
+  }
+  72% {
+    opacity: 1;
+    transform: scale(1.04) rotate(-1deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes waStampRing {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.32);
+  }
+  45% {
+    opacity: 0.65;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.85);
+  }
+}
+
+@keyframes waSunburstCounter {
+  0% {
+    transform: rotate(360deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes waSparkleTwinkle {
+  0%, 100% {
+    opacity: 0.22;
+    transform: scale(0.65) rotate(0deg);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.18) rotate(45deg);
+  }
+}
+
+@keyframes waScorePop {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.09);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes waRankBackdropIn {
+  0% {
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  90% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes waRankStampSlam {
+  0% {
+    opacity: 0;
+    transform: scale(2.35) translate3d(0, -18px, 0) rotate(-4deg);
+  }
+  12% {
+    opacity: 1;
+    transform: scale(0.92) translate3d(0, 4px, 0) rotate(0.8deg);
+  }
+  19% {
+    opacity: 1;
+    transform: scale(1.03) translate3d(0, 0, 0) rotate(-0.3deg);
+  }
+  25% {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0) rotate(0deg);
+  }
+  88% {
+    opacity: 1;
+    transform: scale(1.028) translate3d(0, 0, 0) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.12) translate3d(0, -6px, 0) rotate(0deg);
+  }
+}
+
+@keyframes waRankStampEcho {
+  0% {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  20% {
+    opacity: 0.72;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.55);
+  }
+}
+
+@keyframes waClimaxShake {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  14% {
+    transform: translate3d(-8px, 5px, 0);
+  }
+  24% {
+    transform: translate3d(7px, -6px, 0);
+  }
+  36% {
+    transform: translate3d(-6px, -3px, 0);
+  }
+  48% {
+    transform: translate3d(5px, 4px, 0);
+  }
+  62% {
+    transform: translate3d(-3px, 2px, 0);
+  }
+  78% {
+    transform: translate3d(2px, -1px, 0);
+  }
+}
+
+@keyframes waSakuraDrift {
+  0% {
+    opacity: 0;
+    transform: translate3d(var(--sakura-sx, -40px), -28px, 0) rotate(0deg) scale(0.75);
+  }
+  16% {
+    opacity: 0.96;
+  }
+  84% {
+    opacity: 0.84;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--sakura-dx, 140px), 130px, 0) rotate(var(--sakura-rot, 280deg)) scale(1.08);
+  }
+}
+
+@keyframes waLightningFlash {
+  0%, 100% {
+    opacity: 0.36;
+    transform: scale(0.98);
+  }
+  12% {
+    opacity: 1;
+    transform: scale(1.02);
+  }
+  24% {
+    opacity: 0.42;
+    transform: scale(1);
+  }
+  38% {
+    opacity: 0.98;
+    transform: scale(1.03);
+  }
+  56% {
+    opacity: 0.34;
+    transform: scale(0.99);
+  }
+  72% {
+    opacity: 0.92;
+    transform: scale(1.015);
+  }
+  86% {
+    opacity: 0.48;
+  }
+}
+
+@keyframes waFlameRise {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 48px, 0) scaleY(0.65) scaleX(0.9);
+  }
+  20% {
+    opacity: 0.94;
+    transform: translate3d(var(--flame-dx, 12px), -22px, 0) scaleY(1.12) scaleX(1.05);
+  }
+  78% {
+    opacity: 0.78;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--flame-dx2, -16px), -148px, 0) scaleY(1.32) scaleX(0.78);
+  }
+}
+
+@keyframes waDragonSweep {
+  0% {
+    opacity: 0;
+    transform: translate3d(-8%, 3%, 0) scale(0.9) rotate(-3deg);
+  }
+  10% {
+    opacity: 0.98;
+    transform: translate3d(0%, 0%, 0) scale(1.01) rotate(0deg);
+  }
+  88% {
+    opacity: 0.96;
+    transform: translate3d(2.2%, -1%, 0) scale(1.05) rotate(1.2deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(6%, -3%, 0) scale(1.1) rotate(2deg);
+  }
+}
+
+@keyframes waPrismBurst {
+  0% {
+    opacity: 0;
+    transform: scale(0.45) rotate(-14deg);
+  }
+  22% {
+    opacity: 0.92;
+    transform: scale(1.02) rotate(0deg);
+  }
+  78% {
+    opacity: 0.62;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.62) rotate(18deg);
+  }
+}
+
 .animate-wa-splash {
   animation: waSplashIn 980ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .animate-wa-yaku {
-  animation: waYakuStepIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: waYakuStepIn 300ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .animate-cutin-band {
-  animation: waCutInBand var(--cutin-dur, 750ms) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: waCutInBand var(--cutin-dur, 1250ms) cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .animate-cutin-text {
-  animation: waCutInTextSlam var(--cutin-dur, 750ms) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: waCutInTextSlam var(--cutin-dur, 1250ms) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-cutin-flash {
+  animation: waCutInFlash 620ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-cutin-echo {
+  animation: waCutInEcho 680ms cubic-bezier(0.16, 1, 0.3, 1) 45ms forwards;
+}
+
+.animate-seal-slam {
+  animation: waSealSlam 520ms cubic-bezier(0.16, 1, 0.3, 1) 140ms both;
 }
 
 .animate-slash-sweep {
-  animation: waSlashSweep 540ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: waSlashSweep 780ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-slash-sweep-delayed {
+  animation: waSlashSweep 820ms cubic-bezier(0.16, 1, 0.3, 1) 200ms both;
 }
 
 .animate-tsumo-ring {
-  animation: waTsumoBurstRing 680ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: waTsumoBurstRing 920ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-tsumo-ring-delayed {
+  animation: waTsumoBurstRing 1040ms cubic-bezier(0.16, 1, 0.3, 1) 180ms both;
 }
 
 .animate-win-stamp {
-  animation: waStampSlam 340ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: waStampSlam 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-stamp-ring {
+  animation: waStampRing 860ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .animate-panel-impact {
-  animation: waPanelImpact 260ms ease-out forwards;
+  animation: waPanelImpact 340ms ease-out forwards;
 }
 
 .animate-gold-sheen {
-  animation: waGoldSheen 1400ms cubic-bezier(0.22, 1, 0.36, 1) 180ms forwards;
+  animation: waGoldSheen 1550ms cubic-bezier(0.22, 1, 0.36, 1) 180ms forwards;
+}
+
+.animate-gold-sheen-second {
+  animation: waGoldSheen 1750ms cubic-bezier(0.22, 1, 0.36, 1) 960ms forwards;
 }
 
 .animate-sunburst {
-  animation: waSunburstRotate 26s linear infinite;
+  animation: waSunburstRotate 24s linear infinite;
+}
+
+.animate-sunburst-counter {
+  animation: waSunburstCounter 34s linear infinite;
+}
+
+.animate-sparkle {
+  animation: waSparkleTwinkle var(--sparkle-dur, 2.2s) ease-in-out var(--sparkle-delay, 0s) infinite;
+}
+
+.animate-score-pop {
+  animation: waScorePop 440ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .animate-foil-float {
@@ -264,22 +582,84 @@
 }
 
 .animate-ura-flip {
-  animation: waUraFlip var(--ura-dur, 400ms) cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: waUraFlip var(--ura-dur, 650ms) cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-rank-backdrop {
+  animation: waRankBackdropIn var(--climax-dur, 2400ms) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-rank-stamp {
+  animation: waRankStampSlam var(--climax-dur, 2400ms) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-rank-echo {
+  animation: waRankStampEcho 860ms cubic-bezier(0.16, 1, 0.3, 1) 80ms forwards;
+}
+
+.animate-climax-shake {
+  animation: waClimaxShake 540ms cubic-bezier(0.16, 1, 0.3, 1) 45ms both;
+}
+
+.animate-sakura-drift {
+  animation: waSakuraDrift var(--sakura-dur, 1.8s) linear var(--sakura-delay, 0s) infinite;
+}
+
+.animate-lightning-flash {
+  animation: waLightningFlash var(--bolt-dur, 920ms) ease-in-out var(--bolt-delay, 0s) infinite;
+}
+
+.animate-flame-rise {
+  animation: waFlameRise var(--flame-dur, 1.45s) ease-out var(--flame-delay, 0s) infinite;
+}
+
+.animate-dragon-sweep {
+  animation: waDragonSweep var(--climax-dur, 2900ms) cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-prism-burst {
+  animation: waPrismBurst 1.35s cubic-bezier(0.16, 1, 0.3, 1) var(--prism-delay, 0s) infinite;
+}
+
+button {
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
+  button {
+    transition-duration: 0.01ms !important;
+  }
   .animate-wa-splash,
   .animate-wa-yaku,
   .animate-cutin-band,
   .animate-cutin-text,
+  .animate-cutin-flash,
+  .animate-cutin-echo,
+  .animate-seal-slam,
   .animate-slash-sweep,
+  .animate-slash-sweep-delayed,
   .animate-tsumo-ring,
+  .animate-tsumo-ring-delayed,
   .animate-win-stamp,
+  .animate-stamp-ring,
   .animate-panel-impact,
   .animate-gold-sheen,
+  .animate-gold-sheen-second,
   .animate-sunburst,
+  .animate-sunburst-counter,
+  .animate-sparkle,
+  .animate-score-pop,
   .animate-foil-float,
-  .animate-ura-flip {
+  .animate-ura-flip,
+  .animate-rank-backdrop,
+  .animate-rank-stamp,
+  .animate-rank-echo,
+  .animate-climax-shake,
+  .animate-sakura-drift,
+  .animate-lightning-flash,
+  .animate-flame-rise,
+  .animate-dragon-sweep,
+  .animate-prism-burst {
     animation: none !important;
   }
 }

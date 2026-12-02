@@ -1,14 +1,18 @@
 import {
   DRAGON_IDS,
-  GameState,
-  Meld,
-  Player,
-  Tile,
+  type GameState,
+  type Meld,
+  type Player,
+  type Tile,
+  calcKokushiShanten,
   calcShanten,
+  calcStandardShanten,
   calcUkeire,
+  countTileDoraValue,
   createFullDeck,
   createMulberry32,
   getDoraIndicators,
+  getKuikaeForbiddenIds,
   getRemainingDraws,
   getRoundWindTileId,
   getSeatWindTileId,
@@ -18,14 +22,14 @@ import {
   isHonor,
   isSimple,
   isTerminal,
-  isTileDora,
+  isTerminalOrHonor,
   parseTiles,
   shuffleDeck,
   sortTiles,
   tileToLabel,
   toCounts,
-} from './rules';
-import { ScoreResult, countDora, evaluateBestScore } from './scoring';
+} from './rules.ts';
+import { type ScoreResult, countDora, evaluateBestScore } from './scoring.ts';
 
 // ============================================================================
 // 1. Action & Legal Option Types
@@ -38,6 +42,7 @@ export interface SelfLegalActions {
   riichiDiscards: Tile[];
   ankans: number[];
   kakans: number[];
+  canKyushu?: boolean;
 }
 
 export interface ClaimOptions {
@@ -56,6 +61,7 @@ export interface SourceWorldPos {
 
 export type SelfAction =
   | { type: 'tsumo' }
+  | { type: 'kyushu' }
   | { type: 'ankan'; tileId: number }
   | { type: 'kakan'; tileId: number }
   | { type: 'riichi'; tile: Tile; sourceWorldPos?: SourceWorldPos | null }
@@ -134,14 +140,16 @@ export function calcSafetyScore(
       const suitBase = Math.floor(tileId / 9) * 9;
       const num = (tileId % 9) + 1;
 
-      let isNoChance = false;
-      if (num === 1 && visibleCounts[suitBase + 1] >= 4) isNoChance = true;
-      if (num === 2 && visibleCounts[suitBase + 2] >= 4) isNoChance = true;
-      if (num === 9 && visibleCounts[suitBase + 7] >= 4) isNoChance = true;
-      if (num === 8 && visibleCounts[suitBase + 6] >= 4) isNoChance = true;
+      let wallSafety = 0;
+      if (num === 1 && visibleCounts[suitBase + 1] >= 4) wallSafety = 750;
+      else if (num === 2 && visibleCounts[suitBase + 2] >= 4) wallSafety = 750;
+      else if (num === 9 && visibleCounts[suitBase + 7] >= 4) wallSafety = 750;
+      else if (num === 8 && visibleCounts[suitBase + 6] >= 4) wallSafety = 750;
+      else if (num === 1 && visibleCounts[suitBase + 2] >= 4) wallSafety = 680;
+      else if (num === 9 && visibleCounts[suitBase + 6] >= 4) wallSafety = 680;
 
-      if (isNoChance) {
-        safety = 750;
+      if (wallSafety > 0) {
+        safety = wallSafety;
       } else {
         const sujiLow = num >= 4 ? !!genbutsu[tileId - 3] : false;
         const sujiHigh = num <= 6 ? !!genbutsu[tileId + 3] : false;
@@ -204,15 +212,23 @@ function hasRiichiOpponent(state: GameState, seat: number): boolean {
 // 3. CPU AI Decision Making
 // ============================================================================
 
-function pickBestEfficiencyDiscard(
+interface RankedAiDiscard {
+  tile: Tile;
+  shanten: number;
+  ukeire: number;
+  tieScore: number;
+}
+
+function rankEfficiencyDiscards(
   state: GameState,
   seat: number,
   legalDiscards: Tile[],
   visibleCounts: Int8Array,
-): { tile: Tile; shanten: number; ukeire: number } {
+): RankedAiDiscard[] {
   const player = state.players[seat];
   const counts = toCounts(player.hand);
   const meldCount = player.melds.length;
+  const doraIndicators = getDoraIndicators(state);
 
   const uniqueById: Record<number, Tile> = {};
   for (let i = 0; i < legalDiscards.length; i++) {
@@ -222,35 +238,99 @@ function pickBestEfficiencyDiscard(
     }
   }
 
-  let bestTile = legalDiscards[0];
-  let bestShanten = 99;
-  let bestUkeire = -1;
-  let bestTieScore = -9999;
-
+  const ranked: RankedAiDiscard[] = [];
   for (const idKey of Object.keys(uniqueById)) {
     const tile = uniqueById[Number(idKey)];
     const id = tile.id;
 
     counts[id]--;
     const evalRes = calcUkeire(counts, meldCount, visibleCounts);
-    const tieScore = isolationPenalty(id, counts) - (tile.isRed ? 30 : 0);
+    const doraVal = countTileDoraValue(tile, doraIndicators);
+    const doraPenalty = doraVal * 18 + (tile.isRed ? 16 : 0);
+    const tieScore = isolationPenalty(id, counts) - doraPenalty;
     counts[id]++;
 
-    if (
-      evalRes.shanten < bestShanten ||
-      (evalRes.shanten === bestShanten && evalRes.ukeire > bestUkeire) ||
-      (evalRes.shanten === bestShanten &&
-        evalRes.ukeire === bestUkeire &&
-        tieScore > bestTieScore)
-    ) {
-      bestShanten = evalRes.shanten;
-      bestUkeire = evalRes.ukeire;
-      bestTieScore = tieScore;
-      bestTile = tile;
-    }
+    ranked.push({
+      tile,
+      shanten: evalRes.shanten,
+      ukeire: evalRes.ukeire,
+      tieScore,
+    });
   }
 
-  return { tile: bestTile, shanten: bestShanten, ukeire: bestUkeire };
+  ranked.sort((a, b) => {
+    if (a.shanten !== b.shanten) return a.shanten - b.shanten;
+    if (a.ukeire !== b.ukeire) return b.ukeire - a.ukeire;
+    return b.tieScore - a.tieScore;
+  });
+
+  return ranked;
+}
+
+function pickHumanizedDiscard(
+  state: GameState,
+  ranked: RankedAiDiscard[],
+  level: number,
+): RankedAiDiscard {
+  const best = ranked[0];
+  if (ranked.length <= 1) return best;
+
+  const r = state.rng();
+
+  // Lv.1 (気まぐれ): casual relaxed player — plays real mahjong slowly with frequent detours
+  if (level <= 1) {
+    if (best.shanten === 0) {
+      // Keep tenpai most of the time so Lv.1 can still finish hands naturally
+      const tenpaiPool = ranked.filter((c) => c.shanten === 0);
+      if (tenpaiPool.length > 1 && r < 0.45) {
+        return tenpaiPool[Math.floor(state.rng() * tenpaiPool.length)];
+      }
+      return best;
+    }
+    if (r < 0.48) {
+      const cap = Math.min(ranked.length, 5);
+      const idx = 1 + Math.floor(state.rng() * (cap - 1));
+      return ranked[idx];
+    }
+    if (r < 0.72) {
+      return ranked[Math.min(1, ranked.length - 1)];
+    }
+    return best;
+  }
+
+  // Lv.2 (牌効率 — balanced default): human-like pacing; avoids robot-perfect turn-6 speed-runs
+  if (level === 2) {
+    if (best.shanten === 0) {
+      const tenpaiPool = ranked.filter((c) => c.shanten === 0);
+      if (tenpaiPool.length > 1 && r < 0.22) {
+        return tenpaiPool[1];
+      }
+      return best;
+    }
+    if (best.shanten === 1) {
+      // Occasionally prefer a slightly narrower 1-shanten or delay progression by 1 step
+      if (r < 0.24) {
+        const altCap = Math.min(ranked.length, 3);
+        return ranked[1 + Math.floor(state.rng() * (altCap - 1))];
+      }
+      return best;
+    }
+    // >= 2-shanten: natural human hand-building detours (keeping pairs/dora/shapes)
+    if (r < 0.34) {
+      const altCap = Math.min(ranked.length, 4);
+      return ranked[1 + Math.floor(state.rng() * (altCap - 1))];
+    }
+    return best;
+  }
+
+  // Lv.3 (押し引き — challenging): sharp human player with subtle natural variance early on
+  if (best.shanten >= 2 && r < 0.14) {
+    const sameOrNear = ranked.filter((c, i) => i > 0 && c.shanten <= best.shanten + 1);
+    if (sameOrNear.length > 0) {
+      return sameOrNear[Math.min(sameOrNear.length - 1, Math.floor(state.rng() * Math.min(2, sameOrNear.length)))];
+    }
+  }
+  return best;
 }
 
 function pickBetaoriDiscard(
@@ -272,25 +352,34 @@ function pickBetaoriDiscard(
   return bestTile;
 }
 
-function satisfiesCallYakuGuard(
-  state: GameState,
-  seat: number,
-  postCallHand: Tile[],
-  postCallMelds: Meld[],
-): boolean {
+function hasYakuhaiMeld(state: GameState, seat: number, melds: Meld[]): boolean {
   const seatWindId = getSeatWindTileId(state, seat);
   const roundWindId = getRoundWindTileId(state);
-
-  let allTiles = postCallHand.slice();
-  for (let m = 0; m < postCallMelds.length; m++) {
-    const ml = postCallMelds[m];
-    allTiles = allTiles.concat(ml.tiles);
+  for (let m = 0; m < melds.length; m++) {
+    const ml = melds[m];
     if (ml.type === 'pon' || ml.type === 'ankan' || ml.type === 'minkan' || ml.type === 'kakan') {
       const mid = ml.tiles[0].id;
       if ((mid >= 31 && mid <= 33) || mid === seatWindId || mid === roundWindId) {
         return true;
       }
     }
+  }
+  return false;
+}
+
+function satisfiesCallYakuGuard(
+  state: GameState,
+  seat: number,
+  postCallHand: Tile[],
+  postCallMelds: Meld[],
+): boolean {
+  if (hasYakuhaiMeld(state, seat, postCallMelds)) {
+    return true;
+  }
+
+  let allTiles = postCallHand.slice();
+  for (let m = 0; m < postCallMelds.length; m++) {
+    allTiles = allTiles.concat(postCallMelds[m].tiles);
   }
 
   let allSimple = true;
@@ -300,14 +389,11 @@ function satisfiesCallYakuGuard(
     if (!isSimple(tid)) allSimple = false;
     suitCounts[getSuit(tid)]++;
   }
-  if (allSimple) return true;
+  if (allSimple && state.rules.kuitan !== false) return true;
 
   for (let su = 0; su < 3; su++) {
-    if (suitCounts[su] + suitCounts[3] >= 11) return true;
+    if (suitCounts[su] + suitCounts[3] >= 12) return true;
   }
-
-  const doraInfo = countDora(allTiles, getDoraIndicators(state), [], false);
-  if (doraInfo.dora + doraInfo.red >= 2) return true;
 
   return false;
 }
@@ -317,26 +403,29 @@ export function decideSelfAction(
   seat: number,
   legal: SelfLegalActions,
 ): SelfAction {
-  const level = state.aiLevel || 3;
+  const level = state.aiLevel || 2;
   const player = state.players[seat];
 
   if (legal.canTsumo) {
     return { type: 'tsumo' };
   }
 
-  if (level <= 1) {
-    const idx = Math.floor(state.rng() * legal.discards.length);
-    return { type: 'discard', tile: legal.discards[idx] };
+  if (legal.canKyushu) {
+    const kCounts = toCounts(player.hand);
+    if (calcKokushiShanten(kCounts) >= 3 && calcStandardShanten(kCounts, 0) >= 3) {
+      return { type: 'kyushu' };
+    }
   }
 
   if (player.isRiichi) {
-    if (legal.ankans.length > 0) {
+    if (legal.ankans.length > 0 && level >= 2) {
       return { type: 'ankan', tileId: legal.ankans[0] };
     }
     return { type: 'discard', tile: legal.discards[0] };
   }
 
   const visibleCounts = getVisibleCounts(state, seat);
+  const rem = getRemainingDraws(state);
 
   if (legal.riichiDiscards.length > 0) {
     let bestRiichiTile: Tile | null = null;
@@ -352,31 +441,88 @@ export function decideSelfAction(
         bestRiichiTile = rt;
       }
     }
+
     if (bestRiichiTile && bestWaitRemain > 0) {
-      return { type: 'riichi', tile: bestRiichiTile };
+      // Measured human-like Riichi thresholds so CPUs don't blitz every marginal early wait
+      const minWait =
+        level <= 1
+          ? 3
+          : level === 2
+            ? rem > 32
+              ? 4
+              : rem > 16
+                ? 3
+                : 2
+            : rem > 36
+              ? 3
+              : 2;
+      const riichiProb =
+        level <= 1
+          ? 0.55
+          : level === 2
+            ? bestWaitRemain >= 5
+              ? 0.85
+              : 0.65
+            : bestWaitRemain >= 4
+              ? 0.94
+              : 0.78;
+      if (bestWaitRemain >= minWait && state.rng() < riichiProb) {
+        return { type: 'riichi', tile: bestRiichiTile };
+      }
     }
   }
 
-  const eff = pickBestEfficiencyDiscard(state, seat, legal.discards, visibleCounts);
+  const ranked = rankEfficiencyDiscards(state, seat, legal.discards, visibleCounts);
+  const bestEff = ranked[0];
 
-  if (level >= 3 && hasRiichiOpponent(state, seat)) {
+  if (hasRiichiOpponent(state, seat)) {
     const doraCnt = countDoraInHand(state, player);
-    const rem = getRemainingDraws(state);
-    const shouldFold = eff.shanten >= 2 || (eff.shanten === 1 && doraCnt === 0 && rem < 20);
-    if (shouldFold) {
-      const safeTile = pickBetaoriDiscard(state, seat, legal.discards, visibleCounts);
-      return { type: 'discard', tile: safeTile };
+    if (level >= 3) {
+      const shouldFold = bestEff.shanten >= 2 || (bestEff.shanten === 1 && doraCnt === 0 && rem < 24);
+      if (shouldFold) {
+        const safeTile = pickBetaoriDiscard(state, seat, legal.discards, visibleCounts);
+        return { type: 'discard', tile: safeTile };
+      }
+    } else if (level === 2) {
+      // Lv.2 also respects an opponent's Riichi when still far from tenpai
+      if (bestEff.shanten >= 2 && state.rng() < 0.72) {
+        const safeTile = pickBetaoriDiscard(state, seat, legal.discards, visibleCounts);
+        return { type: 'discard', tile: safeTile };
+      }
     }
   }
 
-  if (legal.ankans.length > 0 && !hasRiichiOpponent(state, seat)) {
-    return { type: 'ankan', tileId: legal.ankans[0] };
+  if (level >= 2 && legal.ankans.length > 0 && !hasRiichiOpponent(state, seat)) {
+    const ownUsed = toCounts(player.hand);
+    for (let mi = 0; mi < player.melds.length; mi++) {
+      const mt = player.melds[mi].tiles;
+      for (let ti = 0; ti < mt.length; ti++) ownUsed[mt[ti].id]++;
+    }
+    const safeAnkanId = legal.ankans.find((tileId) => {
+      const afterCounts = toCounts(player.hand);
+      if (afterCounts[tileId] < 4) return false;
+      afterCounts[tileId] -= 4;
+      const afterShanten = calcShanten(afterCounts, player.melds.length + 1, ownUsed);
+      if (afterShanten > bestEff.shanten) return false;
+      const afterUk = calcUkeire(afterCounts, player.melds.length + 1, visibleCounts);
+      if (afterUk.ukeire <= 0) return false;
+      if (afterShanten === bestEff.shanten && afterUk.ukeire < Math.ceil(bestEff.ukeire * 0.7)) {
+        return false;
+      }
+      return true;
+    });
+    if (safeAnkanId !== undefined && (level >= 3 || state.rng() < 0.6)) {
+      return { type: 'ankan', tileId: safeAnkanId };
+    }
   }
-  if (legal.kakans.length > 0 && !hasRiichiOpponent(state, seat)) {
-    return { type: 'kakan', tileId: legal.kakans[0] };
+  if (level >= 2 && legal.kakans.length > 0 && !hasRiichiOpponent(state, seat)) {
+    if (level >= 3 || state.rng() < 0.55) {
+      return { type: 'kakan', tileId: legal.kakans[0] };
+    }
   }
 
-  return { type: 'discard', tile: eff.tile };
+  const chosen = pickHumanizedDiscard(state, ranked, level);
+  return { type: 'discard', tile: chosen.tile };
 }
 
 export function decideClaimAction(
@@ -384,33 +530,39 @@ export function decideClaimAction(
   seat: number,
   options: ClaimOptions,
 ): ClaimAction {
-  const level = state.aiLevel || 3;
+  const level = state.aiLevel || 2;
 
   if (options.canRon) {
     return { type: 'ron' };
-  }
-
-  if (level <= 1) {
-    return { type: 'pass' };
   }
 
   const player = state.players[seat];
   const lastDiscard = state.lastDiscard;
   if (!lastDiscard) return { type: 'pass' };
 
-  if (level >= 3 && hasRiichiOpponent(state, seat)) {
-    const curShCheck = calcShanten(toCounts(player.hand), player.melds.length);
-    if (curShCheck >= 2) return { type: 'pass' };
-  }
-
   const currentCounts = toCounts(player.hand);
   const currentShanten = calcShanten(currentCounts, player.melds.length);
+  const rem = getRemainingDraws(state);
+
+  // Respect opponent Riichi — don't open a slow hand against Riichi
+  if (hasRiichiOpponent(state, seat)) {
+    if (level >= 2 && currentShanten >= 2) return { type: 'pass' };
+    if (level <= 1) return { type: 'pass' };
+  }
+
+  // Avoid early-game 3-shanten open speed-running across all levels
+  if (currentShanten >= 3) {
+    return { type: 'pass' };
+  }
+  if (level <= 1 && currentShanten >= 2) {
+    return { type: 'pass' };
+  }
 
   function evaluateCallOption(
     callType: 'pon' | 'chi',
     consumeTiles: Tile[],
     calledTile: Tile,
-  ): { shanten: number } | null {
+  ): { shanten: number; isYakuhai: boolean } | null {
     const consumeUids: Record<number, boolean> = {};
     for (let i = 0; i < consumeTiles.length; i++) consumeUids[consumeTiles[i].uid] = true;
     const nextHand = player.hand.filter((t) => !consumeUids[t.uid]);
@@ -426,11 +578,12 @@ export function decideClaimAction(
       return null;
     }
 
+    const forbiddenIds = getKuikaeForbiddenIds(callType, calledTile.id, consumeTiles);
     const nextCounts = toCounts(nextHand);
     let bestPostShanten = 99;
     for (let j = 0; j < nextHand.length; j++) {
       const dt = nextHand[j];
-      if (dt.id === calledTile.id) continue;
+      if (forbiddenIds.includes(dt.id)) continue;
       nextCounts[dt.id]--;
       const sh = calcShanten(nextCounts, nextMelds.length);
       nextCounts[dt.id]++;
@@ -438,30 +591,118 @@ export function decideClaimAction(
     }
 
     if (bestPostShanten < currentShanten) {
-      return { shanten: bestPostShanten };
+      const isYakuhai = callType === 'pon' && hasYakuhaiMeld(state, seat, [nextMeld]);
+      return { shanten: bestPostShanten, isYakuhai };
     }
     return null;
   }
 
-  if (options.ponOptions.length > 0) {
-    const ponEval = evaluateCallOption('pon', options.ponOptions[0], lastDiscard.tile);
-    if (ponEval) {
-      return { type: 'pon', tiles: options.ponOptions[0] };
+  if (options.minkanOptions.length > 0 && level >= 2 && !hasRiichiOpponent(state, seat) && state.kanCount < 4) {
+    const consumeTiles = options.minkanOptions[0];
+    const consumeUids: Record<number, boolean> = {};
+    for (let i = 0; i < consumeTiles.length; i++) consumeUids[consumeTiles[i].uid] = true;
+    const nextHand = player.hand.filter((t) => !consumeUids[t.uid]);
+    const nextMeld: Meld = {
+      type: 'minkan',
+      tiles: consumeTiles.concat([lastDiscard.tile]),
+      calledTile: lastDiscard.tile,
+      from: lastDiscard.seat,
+    };
+    const nextMelds = player.melds.concat([nextMeld]);
+    if (satisfiesCallYakuGuard(state, seat, nextHand, nextMelds)) {
+      const ownUsed = toCounts(nextHand);
+      for (let mi = 0; mi < nextMelds.length; mi++) {
+        for (let ti = 0; ti < nextMelds[mi].tiles.length; ti++) {
+          ownUsed[nextMelds[mi].tiles[ti].id]++;
+        }
+      }
+      const afterSh = calcShanten(toCounts(nextHand), nextMelds.length, ownUsed);
+      const isYakuhai = hasYakuhaiMeld(state, seat, [nextMeld]);
+      if (afterSh <= currentShanten && afterSh <= 1 && (afterSh === 0 || isYakuhai)) {
+        const minkanProb = level >= 3 ? 0.45 : 0.25;
+        if (state.rng() < minkanProb) {
+          return { type: 'minkan', tiles: consumeTiles };
+        }
+      }
     }
   }
 
-  if (options.chiOptions.length > 0) {
+  if (options.ponOptions.length > 0) {
+    let bestPon: { tiles: Tile[]; shanten: number; isYakuhai: boolean; hasRed: boolean } | null = null;
+    for (let pIdx = 0; pIdx < options.ponOptions.length; pIdx++) {
+      const cand = options.ponOptions[pIdx];
+      const pe = evaluateCallOption('pon', cand, lastDiscard.tile);
+      if (!pe) continue;
+      const hasRed = cand.some((t) => t.isRed);
+      if (
+        !bestPon ||
+        pe.shanten < bestPon.shanten ||
+        (pe.shanten === bestPon.shanten && hasRed && !bestPon.hasRed)
+      ) {
+        bestPon = { tiles: cand, shanten: pe.shanten, isYakuhai: pe.isYakuhai, hasRed };
+      }
+    }
+    if (bestPon) {
+      // Only call from 2-shanten if it's a yakuhai pon or late game (Lv.2/3)
+      const allowAtShanten =
+        bestPon.shanten === 0 ||
+        bestPon.isYakuhai ||
+        (level >= 3 && rem <= 36) ||
+        (level === 2 && rem <= 24);
+      const ponProb =
+        level <= 1
+          ? bestPon.isYakuhai
+            ? 0.35
+            : 0.15
+          : level === 2
+            ? bestPon.shanten === 0
+              ? 0.62
+              : bestPon.isYakuhai
+                ? 0.58
+                : 0.32
+            : bestPon.shanten === 0
+              ? 0.82
+              : bestPon.isYakuhai
+                ? 0.78
+                : 0.48;
+      if (allowAtShanten && state.rng() < ponProb) {
+        return { type: 'pon', tiles: bestPon.tiles };
+      }
+    }
+  }
+
+  if (options.chiOptions.length > 0 && level >= 2) {
     let bestChi: Tile[] | null = null;
     let bestChiSh = 99;
+    let bestChiRed = false;
     for (let c = 0; c < options.chiOptions.length; c++) {
-      const ce = evaluateCallOption('chi', options.chiOptions[c], lastDiscard.tile);
-      if (ce && ce.shanten < bestChiSh) {
+      const cand = options.chiOptions[c];
+      const ce = evaluateCallOption('chi', cand, lastDiscard.tile);
+      if (!ce) continue;
+      const hasRed = cand.some((t) => t.isRed);
+      if (ce.shanten < bestChiSh || (ce.shanten === bestChiSh && hasRed && !bestChiRed)) {
         bestChiSh = ce.shanten;
-        bestChi = options.chiOptions[c];
+        bestChi = cand;
+        bestChiRed = hasRed;
       }
     }
     if (bestChi) {
-      return { type: 'chi', tiles: bestChi };
+      // Restrain chi spam: prefer calling chi mainly to reach tenpai or late-game 1-shanten
+      const allowChi =
+        bestChiSh === 0 ||
+        (level >= 3 && bestChiSh === 1 && rem <= 32) ||
+        (level === 2 && bestChiSh === 1 && rem <= 20);
+      const chiProb =
+        level === 2
+          ? bestChiSh === 0
+            ? 0.48
+            : 0.25
+          : bestChiSh === 0
+            ? 0.72
+            : 0.42;
+      if (allowChi && state.rng() < chiProb) {
+        return { type: 'chi', tiles: bestChi };
+      }
     }
   }
 
@@ -489,6 +730,7 @@ export interface DiscardCandidateEval {
   ukeireTiles: Array<{ id: number; remain: number }>;
   score: number;
   isDora: boolean;
+  doraValue: number;
 }
 
 export interface DiscardFeedback {
@@ -636,17 +878,44 @@ export function computeWaitDetails(
   };
 }
 
-export function evaluateTargetYaku(hand: Tile[], meldCount: number): string[] {
+export interface TargetYakuOptions {
+  melds?: Meld[];
+  seatWindTileId?: number;
+  roundWindTileId?: number;
+  kuitan?: boolean;
+}
+
+export function evaluateTargetYaku(
+  hand: Tile[],
+  meldCount: number,
+  opts?: TargetYakuOptions,
+): string[] {
   const yaku: string[] = [];
-  const counts = toCounts(hand);
+  const melds = opts?.melds ?? [];
+  const effectiveMeldCount = melds.length > 0 ? melds.length : meldCount;
+  const menzen = melds.length > 0 ? melds.every((m) => m.type === 'ankan') : meldCount === 0;
+  const canTanyao = menzen || opts?.kuitan !== false;
+
+  let meldHasYaochu = false;
+  const allTiles = hand.slice();
+  for (let m = 0; m < melds.length; m++) {
+    const mt = melds[m].tiles;
+    for (let j = 0; j < mt.length; j++) {
+      allTiles.push(mt[j]);
+      if (isTerminalOrHonor(mt[j].id)) meldHasYaochu = true;
+    }
+  }
+
+  const allCounts = toCounts(allTiles);
+  const handCounts = toCounts(hand);
 
   let simpleCount = 0;
   let terminalCount = 0;
   let honorCount = 0;
   const suitCounts = [0, 0, 0];
 
-  for (let i = 0; i < hand.length; i++) {
-    const t = hand[i];
+  for (let i = 0; i < allTiles.length; i++) {
+    const t = allTiles[i];
     if (isSimple(t.id)) simpleCount++;
     if (isTerminal(t.id)) terminalCount++;
     if (isHonor(t.id)) honorCount++;
@@ -655,18 +924,24 @@ export function evaluateTargetYaku(hand: Tile[], meldCount: number): string[] {
     else if (t.id < 27) suitCounts[2]++;
   }
 
-  const total = hand.length;
+  const total = allTiles.length;
 
-  if (simpleCount >= total - 2 && terminalCount + honorCount <= 2) {
+  if (canTanyao && !meldHasYaochu && simpleCount >= total - 2 && terminalCount + honorCount <= 2) {
     yaku.push('断么九');
   }
 
-  if (DRAGON_IDS.some((dId) => counts[dId] >= 2)) {
-    yaku.push('役牌');
+  const yakuhaiIds = new Set<number>(DRAGON_IDS);
+  if (typeof opts?.seatWindTileId === 'number') yakuhaiIds.add(opts.seatWindTileId);
+  if (typeof opts?.roundWindTileId === 'number') yakuhaiIds.add(opts.roundWindTileId);
+  for (const yid of yakuhaiIds) {
+    if (allCounts[yid] >= 2) {
+      yaku.push('役牌');
+      break;
+    }
   }
 
   for (let s = 0; s < 3; s++) {
-    if (suitCounts[s] >= 9 && honorCount === 0) {
+    if (suitCounts[s] >= 9 && honorCount === 0 && suitCounts[s] >= total - 2) {
       yaku.push('清一色');
       break;
     } else if (suitCounts[s] >= 7 && suitCounts[s] + honorCount >= total - 2) {
@@ -675,23 +950,23 @@ export function evaluateTargetYaku(hand: Tile[], meldCount: number): string[] {
     }
   }
 
-  if (meldCount === 0) {
+  if (effectiveMeldCount === 0) {
     let pairCount = 0;
     for (let id = 0; id < 34; id++) {
-      if (counts[id] >= 2) pairCount++;
+      if (handCounts[id] >= 2) pairCount++;
     }
     if (pairCount >= 4) {
       yaku.push('七対子');
     }
   }
 
-  if (meldCount === 0 && honorCount <= 1 && simpleCount >= 7) {
+  if (effectiveMeldCount === 0 && honorCount <= 1 && simpleCount >= 7) {
     if (!yaku.includes('平和')) {
       yaku.push('平和');
     }
   }
 
-  if (meldCount === 0 && !yaku.includes('立直')) {
+  if (menzen && !yaku.includes('立直')) {
     yaku.unshift('立直');
   }
 
@@ -731,11 +1006,13 @@ function rankDiscardCandidates(
     const iso = isolationPenalty(id, handCounts);
     handCounts[id]++;
 
-    const isDora = isTileDora(t, ctx.doraIndicators);
+    const doraValue = countTileDoraValue(t, ctx.doraIndicators);
+    const isDora = doraValue > 0;
     let score = -res.shanten * 1000 + res.ukeire * 15 + iso;
 
-    if (t.isRed) score -= 90;
-    else if (isDora) score -= 60;
+    if (doraValue > 0) {
+      score -= doraValue * 65 + (t.isRed ? 25 : 0);
+    }
 
     if (id === ctx.seatWindId || id === ctx.roundWindId || DRAGON_IDS.includes(id)) {
       if (handCounts[id] >= 2) score -= 45;
@@ -755,6 +1032,7 @@ function rankDiscardCandidates(
       ukeireTiles: res.tiles,
       score,
       isDora,
+      doraValue,
     });
   }
 
@@ -774,6 +1052,7 @@ function buildDiscardReason(
   meldCount: number,
   seatWindId: number,
   roundWindId: number,
+  targetYakuOpts?: TargetYakuOptions,
 ): string {
   const chosenLabel = tileToLabel(chosen.tile);
   const bestLabel = tileToLabel(best.tile);
@@ -793,22 +1072,26 @@ function buildDiscardReason(
 
   const shantenDiff = chosen.shanten - best.shanten;
   const ukeireDiff = best.ukeire - chosen.ukeire;
+  const discardedMoreDora = chosen.doraValue > best.doraValue;
 
   if (shantenDiff > 0) {
     return `${chosenLabel}切りだと${formatShantenText(chosen.shanten)}へ後退してしまいます。${bestLabel}を切れば${formatShantenText(best.shanten)}（有効牌${best.ukeire}枚）を保てます。`;
   }
 
   if (ukeireDiff > 0) {
-    const extraNote =
-      chosen.isDora && !best.isDora
-        ? `さらに${chosenLabel}はドラなので温存すると打点も伸びます。`
-        : isHonor(best.tile.id)
-          ? `孤立した${bestLabel}を先に払うと面子候補を広く残せます。`
-          : '';
+    const extraNote = discardedMoreDora
+      ? `さらに${chosenLabel}はドラなので温存すると打点も伸びます。`
+      : isHonor(best.tile.id)
+        ? `孤立した${bestLabel}を先に払うと面子候補を広く残せます。`
+        : '';
     return `${chosenLabel}切りは有効牌${chosen.ukeire}枚ですが、${bestLabel}切りなら${best.ukeire}枚（+${ukeireDiff}枚）に広がります。${extraNote}`;
   }
 
-  if (chosen.isDora && !best.isDora) {
+  if (chosen.tile.id === best.tile.id && chosen.tile.isRed && !best.tile.isRed) {
+    return `同じ${bestLabel}でも赤ドラの${chosenLabel}を残して通常の${bestLabel}を切る方が打点面で有利です。`;
+  }
+
+  if (discardedMoreDora) {
     return `受け入れ枚数は同じ${chosen.ukeire}枚ですが、ドラの${chosenLabel}を残して${bestLabel}を切る方が打点面で有利です。`;
   }
 
@@ -820,7 +1103,7 @@ function buildDiscardReason(
     return `受け入れは同じ${chosen.ukeire}枚ですが、役牌の${chosenLabel}を残して${bestLabel}を切ると役を付けやすくなります。`;
   }
 
-  const yaku = evaluateTargetYaku(handAfterBest, meldCount);
+  const yaku = evaluateTargetYaku(handAfterBest, meldCount, targetYakuOpts);
   const yakuHint = yaku.length > 0 ? `（狙い役: ${yaku.join('・')}）` : '';
   return `受け入れは同じ${chosen.ukeire}枚ですが、孤立度の高い${bestLabel}を先に切る方が良形変化を広く残せます${yakuHint}。`;
 }
@@ -832,25 +1115,32 @@ function buildFeedbackFromRanked(
   ranked: DiscardCandidateEval[],
   seatWindId: number,
   roundWindId: number,
+  targetYakuOpts?: TargetYakuOptions,
 ): DiscardFeedback {
   const best = ranked[0];
   const chosen =
     ranked.find((c) => c.tile.uid === chosenTile.uid) ??
+    ranked.find((c) => c.tile.id === chosenTile.id && c.tile.isRed === chosenTile.isRed) ??
     ranked.find((c) => c.tile.id === chosenTile.id) ??
     best;
 
   const shantenDiff = chosen.shanten - best.shanten;
   const ukeireLoss = Math.max(0, best.ukeire - chosen.ukeire);
+  const discardedMoreDora =
+    chosen.doraValue > best.doraValue ||
+    (chosen.tile.isRed && !best.tile.isRed && chosen.doraValue >= best.doraValue);
+  const exactBestMatch =
+    chosen.tile.id === best.tile.id && chosen.tile.isRed === best.tile.isRed;
 
   let grade: DiscardGrade;
   let gradeLabel: string;
   if (
-    chosen.tile.id === best.tile.id ||
-    (shantenDiff === 0 && ukeireLoss === 0 && (!chosen.isDora || best.isDora) && best.score - chosen.score <= 8)
+    exactBestMatch ||
+    (shantenDiff === 0 && ukeireLoss === 0 && !discardedMoreDora && best.score - chosen.score <= 8)
   ) {
     grade = 'optimal';
     gradeLabel = '最善打';
-  } else if (shantenDiff === 0 && ukeireLoss <= 4 && !(chosen.isDora && !best.isDora)) {
+  } else if (shantenDiff === 0 && ukeireLoss <= 4 && !discardedMoreDora) {
     grade = 'good';
     gradeLabel = '悪くない選択';
   } else {
@@ -858,8 +1148,13 @@ function buildFeedbackFromRanked(
     gradeLabel = '改善の余地あり';
   }
 
+  const resolvedOpts: TargetYakuOptions = {
+    seatWindTileId: seatWindId,
+    roundWindTileId: roundWindId,
+    ...targetYakuOpts,
+  };
   const handAfterBest = hand.filter((t) => t.uid !== best.tile.uid);
-  const targetYaku = evaluateTargetYaku(handAfterBest, meldCount);
+  const targetYaku = evaluateTargetYaku(handAfterBest, meldCount, resolvedOpts);
   const reason = buildDiscardReason(
     chosen,
     best,
@@ -868,6 +1163,7 @@ function buildFeedbackFromRanked(
     meldCount,
     seatWindId,
     roundWindId,
+    resolvedOpts,
   );
 
   // Deduplicate top 3 alternatives by tile id (keeping best variant per tile id)
@@ -910,12 +1206,14 @@ export function recommendDiscard(
   const candidatesPool = allowedTiles && allowedTiles.length > 0 ? allowedTiles : player.hand;
   if (candidatesPool.length === 0) return null;
 
+  const seatWindId = getSeatWindTileId(state, seat);
+  const roundWindId = getRoundWindTileId(state);
   const ranked = rankDiscardCandidates(player.hand, candidatesPool, {
     meldCount: player.melds.length,
     visibleCounts: getVisibleCounts(state, seat),
     doraIndicators: getDoraIndicators(state),
-    seatWindId: getSeatWindTileId(state, seat),
-    roundWindId: getRoundWindTileId(state),
+    seatWindId,
+    roundWindId,
     state,
     seat,
   });
@@ -925,6 +1223,12 @@ export function recommendDiscard(
   const targetYaku = evaluateTargetYaku(
     player.hand.filter((t) => t.uid !== best.tile.uid),
     player.melds.length,
+    {
+      melds: player.melds,
+      seatWindTileId: seatWindId,
+      roundWindTileId: roundWindId,
+      kuitan: state.rules.kuitan,
+    },
   );
 
   const headline =
@@ -973,6 +1277,12 @@ export function evaluateDiscardFeedback(
     ranked,
     seatWindId,
     roundWindId,
+    {
+      melds: player.melds,
+      seatWindTileId: seatWindId,
+      roundWindTileId: roundWindId,
+      kuitan: state.rules.kuitan,
+    },
   );
 }
 
@@ -984,13 +1294,15 @@ export function evaluateHandDiscardFeedback(
     seatWindTileId?: number;
     roundWindTileId?: number;
     meldCount?: number;
+    melds?: Meld[];
+    kuitan?: boolean;
   } = {},
 ): DiscardFeedback | null {
   if (hand.length < 2) return null;
   const doraIndicators = opts.doraIndicators ?? [];
   const seatWindId = opts.seatWindTileId ?? 28;
   const roundWindId = opts.roundWindTileId ?? 27;
-  const meldCount = opts.meldCount ?? 0;
+  const meldCount = opts.melds ? opts.melds.length : (opts.meldCount ?? 0);
 
   const visibleCounts = toCounts(hand);
   for (let i = 0; i < doraIndicators.length; i++) {
@@ -1007,7 +1319,12 @@ export function evaluateHandDiscardFeedback(
   });
 
   if (ranked.length === 0) return null;
-  return buildFeedbackFromRanked(hand, meldCount, chosenTile, ranked, seatWindId, roundWindId);
+  return buildFeedbackFromRanked(hand, meldCount, chosenTile, ranked, seatWindId, roundWindId, {
+    melds: opts.melds,
+    seatWindTileId: seatWindId,
+    roundWindTileId: roundWindId,
+    kuitan: opts.kuitan,
+  });
 }
 
 interface CuratedNanikiruSpec {
@@ -1089,7 +1406,7 @@ const CURATED_NANIKIRU_SPECS: CuratedNanikiruSpec[] = [
     roundWindTileId: 27,
     seatWindTileId: 28,
     doraCode: '9p',
-    handCode: '345m13p45p67s78s22m9s',
+    handCode: '345m13p56p67s78s22m9s',
     tip: 'ブロック数が多いときは、1種4枚しか受け入れがない嵌張（カンチャン）より両面を優先して残します。',
   },
   {

@@ -1,11 +1,11 @@
 import {
-  DecompBlock,
-  GameRules,
+  type DecompBlock,
+  type GameRules,
   HONOR_LABELS,
-  Meld,
+  type Meld,
   NEXT_TILE,
-  Tile,
-  WinDecomposition,
+  type Tile,
+  type WinDecomposition,
   YAOCHU_IDS,
   getSuit,
   getWinDecompositions,
@@ -15,7 +15,7 @@ import {
   isTerminal,
   isTerminalOrHonor,
   toCounts,
-} from './rules';
+} from './rules.ts';
 
 // ============================================================================
 // 1. Yaku Evaluation
@@ -181,13 +181,15 @@ export function evaluateYaku(decomp: WinDecomposition, ctx: YakuContext): YakuRe
   }
 
   if (yakumanList.length > 0) {
+    const mult = ctx.rules?.multiYakuman ? yakumanList.length : 1;
+    const han = 13 * mult;
     return {
       valid: true,
       isYakuman: true,
-      yakuList: [yakumanList[0]],
-      yakuHan: 13,
+      yakuList: yakumanList,
+      yakuHan: han,
       doraHan: 0,
-      totalHan: 13,
+      totalHan: han,
       isPinfu: false,
     };
   }
@@ -502,8 +504,20 @@ export function calcBasePoints(
   fu: number,
   isYakuman: boolean,
   rules?: Partial<GameRules>,
+  yakumanCount = 1,
 ): { base: number; label: string } {
-  if (isYakuman) return { base: 8000, label: '役満' };
+  if (isYakuman) {
+    const mult = rules?.multiYakuman ? Math.max(1, yakumanCount) : 1;
+    const label =
+      mult === 1
+        ? '役満'
+        : mult === 2
+          ? 'ダブル役満'
+          : mult === 3
+            ? 'トリプル役満'
+            : `${mult}倍役満`;
+    return { base: 8000 * mult, label };
+  }
   if (han >= 13) return { base: 8000, label: '数え役満' };
   if (han >= 11) return { base: 6000, label: '三倍満' };
   if (han >= 8) return { base: 4000, label: '倍満' };
@@ -590,7 +604,8 @@ export function evaluateBestScore(
     if (!yakuRes.valid) continue;
 
     const fu = calcFu(d, yakuRes, evalCtx);
-    const bp = calcBasePoints(yakuRes.totalHan, fu, yakuRes.isYakuman, ctx.rules);
+    const yakumanCount = yakuRes.isYakuman ? yakuRes.yakuList.length : 0;
+    const bp = calcBasePoints(yakuRes.totalHan, fu, yakuRes.isYakuman, ctx.rules, yakumanCount);
     const pay = calcPayment(
       bp.base,
       !!ctx.isDealer,
@@ -619,7 +634,11 @@ export function evaluateBestScore(
       (candidate.payment.rawTotal === best.payment.rawTotal && candidate.han > best.han) ||
       (candidate.payment.rawTotal === best.payment.rawTotal &&
         candidate.han === best.han &&
-        candidate.fu > best.fu)
+        candidate.fu > best.fu) ||
+      (candidate.payment.rawTotal === best.payment.rawTotal &&
+        candidate.han === best.han &&
+        candidate.fu === best.fu &&
+        candidate.yakuList.length > best.yakuList.length)
     ) {
       best = candidate;
     }

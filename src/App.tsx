@@ -66,11 +66,87 @@ import {
   detectReducedMotion,
   nextVfxEventId,
   resolveCutInDurationMs,
+  resolveWinVfxPreset,
 } from './mahjong/vfx';
 import { RulesModal } from './components/RulesModal';
 import { PracticeModeModal } from './components/PracticeModal';
+import {
+  OnlineEntryModal,
+  OnlineWaitingRoom,
+  RecoveryApprovalBanner,
+} from './components/OnlineLobbyModal';
+import {
+  ClientActionPayload,
+  ClientPromptPayload,
+  ClientRoomState,
+  OnlineRoomConfig,
+  RoundEndSyncState,
+  TurnTimerInfo,
+  normalizeRoomCode,
+} from './multiplayer/protocol';
+import { hydrateClientGameState } from './multiplayer/projector';
+import {
+  OnlineClientAdapter,
+  WsConnectionStatus,
+  fetchOnlineServerConfig,
+  loadSavedOnlineSession,
+} from './multiplayer/clientAdapter';
 
 type AppScreenState = 'title' | 'playing' | 'paused' | 'gameover';
+
+function buildClaimKey(type: 'chi' | 'pon' | 'minkan', tiles: Tile[]): string {
+  const uids = tiles.map((t) => t.uid).sort((a, b) => a - b);
+  return `${type}:${uids.join(',')}`;
+}
+
+function translateClientPrompt(prompt: ClientPromptPayload): {
+  humanPrompt: HumanPromptPayload;
+  claimOptionLookup: Map<string, string>;
+} {
+  const claimOptionLookup = new Map<string, string>();
+  if (prompt.type === 'self') {
+    return {
+      humanPrompt: {
+        type: 'self',
+        seat: 0,
+        legal: prompt.legal,
+      },
+      claimOptionLookup,
+    };
+  }
+
+  const chiOptions: Tile[][] = [];
+  const ponOptions: Tile[][] = [];
+  const minkanOptions: Tile[][] = [];
+
+  for (const opt of prompt.options.chiOptions) {
+    chiOptions.push(opt.tiles);
+    claimOptionLookup.set(buildClaimKey('chi', opt.tiles), opt.optionId);
+  }
+  for (const opt of prompt.options.ponOptions) {
+    ponOptions.push(opt.tiles);
+    claimOptionLookup.set(buildClaimKey('pon', opt.tiles), opt.optionId);
+  }
+  for (const opt of prompt.options.minkanOptions) {
+    minkanOptions.push(opt.tiles);
+    claimOptionLookup.set(buildClaimKey('minkan', opt.tiles), opt.optionId);
+  }
+
+  return {
+    humanPrompt: {
+      type: 'claim',
+      seat: 0,
+      options: {
+        canRon: prompt.options.canRon,
+        ronScore: prompt.options.ronScore,
+        chiOptions,
+        ponOptions,
+        minkanOptions,
+      },
+    },
+    claimOptionLookup,
+  };
+}
 
 interface MjVfxDebugApi {
   triggerCutIn: (
@@ -78,7 +154,16 @@ interface MjVfxDebugApi {
     seat?: number,
     holdMs?: number,
   ) => void;
-  triggerWin: (scenario: DebugWinScenarioKey, options?: { riichi?: boolean }) => void;
+  triggerWin: (
+    scenario: DebugWinScenarioKey,
+    options?: {
+      riichi?: boolean;
+      skipAct2?: boolean;
+      act2HoldMs?: number;
+      only3d?: boolean;
+      skipShowcase?: boolean;
+    },
+  ) => void;
   clear: () => void;
 }
 
@@ -89,6 +174,11 @@ declare global {
 }
 
 const CAMERA_ORDER: CameraPreset[] = ['standard', 'closeup', 'overhead'];
+
+const hoverFeedbackCache = new Map<
+  string,
+  { waitPopup: WaitPopupInfo | null; tooltipText: string }
+>();
 
 function computeHoverFeedback(
   st: GameState,
@@ -102,23 +192,38 @@ function computeHoverFeedback(
     return { waitPopup: null, tooltipText: '' };
   }
 
+  const handKey = player.hand.map((t) => t.uid).join(',');
+  const cacheKey = `${st.roundCount}:${st.drawCursor}:${st.discardSequence.length}:${st.kanCount}:${st.revealedDoraCount}:${handKey}:${player.melds.length}:${player.isRiichi ? 1 : 0}:${player.isTempFuriten ? 1 : 0}:${player.isRiichiFuriten ? 1 : 0}:${tile.uid}:${assistOn ? 1 : 0}:${simulateRiichi ? 1 : 0}`;
+  const cached = hoverFeedbackCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  let result: { waitPopup: WaitPopupInfo | null; tooltipText: string };
   const waitPopup = computeWaitDetails(st, 0, subHand, {
     mode: 'discard_preview',
     discardTile: tile,
     simulateRiichi,
   });
   if (waitPopup) {
-    return { waitPopup, tooltipText: '' };
+    result = { waitPopup, tooltipText: '' };
+  } else if (!assistOn) {
+    result = { waitPopup: null, tooltipText: '' };
+  } else {
+    const isDoraTile = isTileDora(tile, getDoraIndicators(st));
+    const doraTag = tile.isRed ? ' [赤ドラ]' : isDoraTile ? ' [ドラ]' : '';
+    const sh = calcShanten(toCounts(subHand), player.melds.length);
+    result = {
+      waitPopup: null,
+      tooltipText: `${tileToLabel(tile)}${doraTag} · 切ると ${sh}向聴（あと${sh}手で聴牌）`,
+    };
   }
 
-  if (!assistOn) return { waitPopup: null, tooltipText: '' };
-  const isDoraTile = isTileDora(tile, getDoraIndicators(st));
-  const doraTag = tile.isRed ? ' [赤ドラ]' : isDoraTile ? ' [ドラ]' : '';
-  const sh = calcShanten(toCounts(subHand), player.melds.length);
-  return {
-    waitPopup: null,
-    tooltipText: `${tileToLabel(tile)}${doraTag} · 切ると ${sh}向聴（あと${sh}手で聴牌）`,
-  };
+  if (hoverFeedbackCache.size >= 64) {
+    hoverFeedbackCache.clear();
+  }
+  hoverFeedbackCache.set(cacheKey, result);
+  return result;
 }
 
 export default function App() {
@@ -131,9 +236,9 @@ export default function App() {
   const screenRef = useRef<AppScreenState>('title');
 
   const [mode, setMode] = useState<GameMode>('hanchan');
-  const [aiLevel, setAiLevel] = useState<number>(3);
+  const [aiLevel, setAiLevel] = useState<number>(2);
   const modeRef = useRef<GameMode>('hanchan');
-  const aiLevelRef = useRef<number>(3);
+  const aiLevelRef = useRef<number>(2);
 
   const [gameState, setGameState] = useState<GameState | null>(null);
   const [renderTick, setRenderTick] = useState(0);
@@ -150,6 +255,7 @@ export default function App() {
   const activeCutInIdRef = useRef<number>(0);
   const [roundSplash, setRoundSplash] = useState<{ label: string; sub: string } | null>(null);
   const roundSplashTimerRef = useRef<number | null>(null);
+  const winShowcaseTimerRef = useRef<number | null>(null);
 
   const [activePrompt, setActivePrompt] = useState<HumanPromptPayload | null>(null);
   const activePromptRef = useRef<HumanPromptPayload | null>(null);
@@ -177,6 +283,9 @@ export default function App() {
     state: GameState;
     result: RoundResult & { type: 'win' };
     unifiedSingleWin: boolean;
+    initialSkipAct2?: boolean;
+    act2HoldMsOverride?: number;
+    audioCueAlreadyPlayed?: boolean;
     resolve: () => void;
   } | null>(null);
 
@@ -199,6 +308,7 @@ export default function App() {
   });
   const [stats, setStats] = useState<LocalStats>(() => loadStats());
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('standard');
+  const [handSafeBottomPx, setHandSafeBottomPx] = useState<number>(148);
 
   const initialPrefs = useRef(loadPrefs());
   const [volume, setVolume] = useState<number>(initialPrefs.current.volume);
@@ -209,12 +319,38 @@ export default function App() {
   // Standard matches start clean (Assist OFF by default); Practice matches enable Assist ON
   const [assistEnabled, setAssistEnabled] = useState(false);
   const [noCall, setNoCall] = useState(false);
+  const [autoWin, setAutoWin] = useState(false);
   const [autoTsumogiri, setAutoTsumogiri] = useState(false);
   const [twoClick, setTwoClick] = useState(false);
   const assistEnabledRef = useRef(false);
   const noCallRef = useRef(false);
+  const autoWinRef = useRef(false);
   const autoTsumogiriRef = useRef(false);
   const twoClickRef = useRef(false);
+
+  // Online Multiplayer State & Refs
+  const onlineAdapterRef = useRef<OnlineClientAdapter | null>(null);
+  const onlineAnimAbortRef = useRef<AbortController | null>(null);
+  const onlinePromptMetaRef = useRef<{
+    promptSeq: number;
+    claimOptionLookup: Map<string, string>;
+  } | null>(null);
+  const lastOnlineRoundKeyRef = useRef<string>('');
+  const [onlineAvailable, setOnlineAvailable] = useState<boolean | null>(null);
+  const [onlineEntryOpen, setOnlineEntryOpen] = useState(false);
+  const onlineEntryOpenRef = useRef(false);
+  const [initialInviteCode, setInitialInviteCode] = useState('');
+  const [onlineRoom, setOnlineRoom] = useState<ClientRoomState | null>(null);
+  const onlineRoomRef = useRef<ClientRoomState | null>(null);
+  const [onlineStatus, setOnlineStatus] = useState<WsConnectionStatus>('disconnected');
+  const [onlineError, setOnlineError] = useState<{ code: string; message: string } | null>(null);
+  const [recoveryPendingMsg, setRecoveryPendingMsg] = useState<string | null>(null);
+  const [onlineTimer, setOnlineTimer] = useState<TurnTimerInfo | null>(null);
+  const [onlineRoundEndSync, setOnlineRoundEndSync] = useState<RoundEndSyncState | null>(null);
+  const [onlineRoundReadySent, setOnlineRoundReadySent] = useState(false);
+  const onlineRoundReadySentRef = useRef(false);
+  const [isOnlineMatch, setIsOnlineMatch] = useState(false);
+  const isOnlineMatchRef = useRef(false);
 
   const [webglError, setWebglError] = useState<string | null>(null);
 
@@ -259,12 +395,32 @@ export default function App() {
   }, [noCall]);
 
   useEffect(() => {
+    autoWinRef.current = autoWin;
+  }, [autoWin]);
+
+  useEffect(() => {
     autoTsumogiriRef.current = autoTsumogiri;
   }, [autoTsumogiri]);
 
   useEffect(() => {
     twoClickRef.current = twoClick;
   }, [twoClick]);
+
+  useEffect(() => {
+    onlineEntryOpenRef.current = onlineEntryOpen;
+  }, [onlineEntryOpen]);
+
+  useEffect(() => {
+    onlineRoomRef.current = onlineRoom;
+  }, [onlineRoom]);
+
+  useEffect(() => {
+    isOnlineMatchRef.current = isOnlineMatch;
+  }, [isOnlineMatch]);
+
+  useEffect(() => {
+    onlineRoundReadySentRef.current = onlineRoundReadySent;
+  }, [onlineRoundReadySent]);
 
   useEffect(() => {
     tempoRef.current = tempo;
@@ -298,6 +454,67 @@ export default function App() {
 
   const resolveHumanPrompt = useCallback(
     (action: SelfAction | ClaimAction) => {
+      // Online authoritative submission (zero seat parameters sent by client)
+      if (isOnlineMatchRef.current) {
+        const meta = onlinePromptMetaRef.current;
+        const adapter = onlineAdapterRef.current;
+        if (!meta || !adapter) return;
+
+        let payload: ClientActionPayload | null = null;
+        if (action.type === 'discard' || action.type === 'riichi') {
+          payload = {
+            promptSeq: meta.promptSeq,
+            actionType: action.type,
+            tileUid: action.tile.uid,
+          };
+        } else if (action.type === 'tsumo' || action.type === 'kyushu' || action.type === 'pass') {
+          payload = {
+            promptSeq: meta.promptSeq,
+            actionType: action.type,
+          };
+        } else if (action.type === 'ankan' || action.type === 'kakan') {
+          payload = {
+            promptSeq: meta.promptSeq,
+            actionType: action.type,
+            tileId: action.tileId,
+          };
+        } else if (action.type === 'ron') {
+          payload = {
+            promptSeq: meta.promptSeq,
+            actionType: 'ron',
+          };
+        } else if (action.type === 'chi' || action.type === 'pon' || action.type === 'minkan') {
+          const optId = meta.claimOptionLookup.get(buildClaimKey(action.type, action.tiles));
+          if (!optId) return;
+          payload = {
+            promptSeq: meta.promptSeq,
+            actionType: action.type,
+            optionId: optId,
+          };
+        }
+
+        if (!payload) return;
+
+        onlinePromptMetaRef.current = null;
+        activePromptRef.current = null;
+        riichiSelectRef.current = false;
+        selectedUidRef.current = -1;
+        focusedIndexRef.current = -1;
+        recommendationRef.current = null;
+
+        setActivePrompt(null);
+        setRiichiSelectMode(false);
+        setSubChoices(null);
+        setWaitTooltipText('');
+        setHoverWaitPopup(null);
+        setHoveredTableTile(null);
+        setRecommendation(null);
+        sceneRef.current?.setHighlightTileId(-1);
+        syncInteractionTo3D();
+        adapter.sendGameAction(payload);
+        return;
+      }
+
       const r = promptResolveRef.current;
       if (!r) return;
 
@@ -432,6 +649,10 @@ export default function App() {
       window.clearTimeout(roundSplashTimerRef.current);
       roundSplashTimerRef.current = null;
     }
+    if (winShowcaseTimerRef.current !== null) {
+      window.clearTimeout(winShowcaseTimerRef.current);
+      winShowcaseTimerRef.current = null;
+    }
     activeCutInIdRef.current = 0;
     setCutInEvent(null);
     setRoundSplash(null);
@@ -439,8 +660,267 @@ export default function App() {
     audio.stopCinematicSfx();
   }, []);
 
+  const triggerRoundStartSplash = useCallback((curState: GameState) => {
+    audio.playRoundStart();
+    if (roundSplashTimerRef.current !== null) {
+      window.clearTimeout(roundSplashTimerRef.current);
+    }
+    setRoundSplash({
+      label: getRoundLabel(curState),
+      sub: `${curState.honba}本場 · 供託 ${curState.riichiSticks}`,
+    });
+    roundSplashTimerRef.current = window.setTimeout(() => {
+      setRoundSplash(null);
+      roundSplashTimerRef.current = null;
+    }, 980);
+  }, []);
+
+  const playVisualEvent = useCallback(async (event: VisualEvent, signal: AbortSignal | null) => {
+    const reduced = detectReducedMotion();
+    const cur = stateRef.current;
+    const playerNames = (cur?.players ?? []).map((p) => p.name);
+    const waitFallback = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (signal?.aborted) {
+          resolve();
+          return;
+        }
+        const t = window.setTimeout(resolve, ms);
+        signal?.addEventListener(
+          'abort',
+          () => {
+            window.clearTimeout(t);
+            resolve();
+          },
+          { once: true },
+        );
+      });
+
+    if (event.type === 'riichi_declare') {
+      if (cutInTimerRef.current !== null) {
+        window.clearTimeout(cutInTimerRef.current);
+        cutInTimerRef.current = null;
+      }
+      const ev = buildCutInEvent({
+        kind: 'riichi',
+        label: 'リーチ',
+        seat: event.seat,
+        playerNames,
+        tempo: tempoRef.current,
+        reducedMotion: reduced,
+        isDoubleRiichi: event.isDoubleRiichi,
+      });
+      activeCutInIdRef.current = ev.id;
+      setCutInEvent(ev);
+      cutInTimerRef.current = window.setTimeout(() => {
+        if (activeCutInIdRef.current === ev.id) {
+          setCutInEvent(null);
+        }
+        cutInTimerRef.current = null;
+      }, ev.durationMs);
+
+      if (sceneRef.current?.enabled) {
+        await sceneRef.current.animateEvent(event, signal);
+      } else {
+        audio.playRiichiDeclare(!!event.isDoubleRiichi);
+        await waitFallback(reduced ? 240 : tempoRef.current === 'fast' ? 210 : 340);
+      }
+      return;
+    }
+
+    if (event.type === 'call_banner') {
+      if (cutInTimerRef.current !== null) {
+        window.clearTimeout(cutInTimerRef.current);
+        cutInTimerRef.current = null;
+      }
+      const kind: CutInKind =
+        event.label === 'ロン' ? 'ron' : event.label === 'ツモ' ? 'tsumo' : 'call';
+      const ev = buildCutInEvent({
+        kind,
+        label: event.label,
+        seat: event.seat,
+        seats: event.seats,
+        playerNames,
+        tempo: tempoRef.current,
+        reducedMotion: reduced,
+      });
+      activeCutInIdRef.current = ev.id;
+      setCutInEvent(ev);
+
+      if (sceneRef.current?.enabled) {
+        await sceneRef.current.animateEvent(event, signal);
+      } else {
+        if (kind === 'ron' || kind === 'tsumo') {
+          const winSeats = event.seats && event.seats.length > 0 ? event.seats : [event.seat];
+          const isDealIn =
+            kind === 'ron' &&
+            !winSeats.includes(0) &&
+            stateRef.current?.lastDiscard?.seat === 0;
+          audio.playWinImpact(kind, isDealIn);
+        } else {
+          audio.playCall();
+        }
+        await waitFallback(resolveCutInDurationMs(kind, tempoRef.current, reduced));
+      }
+      if (activeCutInIdRef.current === ev.id) {
+        setCutInEvent(null);
+      }
+      return;
+    }
+
+    if (sceneRef.current?.enabled) {
+      await sceneRef.current.animateEvent(event, signal);
+    } else if (event.type === 'discard') {
+      audio.playDiscard();
+    } else if (event.type === 'riichi') {
+      audio.playRiichi();
+    }
+  }, []);
+
+  const applyOnlinePrompt = useCallback(
+    (curState: GameState, prompt: ClientPromptPayload | null) => {
+      if (!prompt) {
+        onlinePromptMetaRef.current = null;
+        activePromptRef.current = null;
+        riichiSelectRef.current = false;
+        selectedUidRef.current = -1;
+        focusedIndexRef.current = -1;
+        recommendationRef.current = null;
+        setActivePrompt(null);
+        setRiichiSelectMode(false);
+        setSubChoices(null);
+        setRecommendation(null);
+        sceneRef.current?.setHighlightTileId(-1);
+        syncInteractionTo3D();
+        return;
+      }
+
+      const { humanPrompt, claimOptionLookup } = translateClientPrompt(prompt);
+      onlinePromptMetaRef.current = {
+        promptSeq: prompt.promptSeq,
+        claimOptionLookup,
+      };
+      activePromptRef.current = humanPrompt;
+      riichiSelectRef.current = false;
+      selectedUidRef.current = -1;
+      focusedIndexRef.current = -1;
+
+      setActivePrompt(humanPrompt);
+      setRiichiSelectMode(false);
+      setSubChoices(null);
+
+      if (humanPrompt.type === 'self' && assistEnabledRef.current) {
+        const rec = recommendDiscard(curState, 0, humanPrompt.legal.discards);
+        recommendationRef.current = rec;
+        setRecommendation(rec);
+      } else {
+        recommendationRef.current = null;
+        setRecommendation(null);
+      }
+
+      sceneRef.current?.syncState(curState, { prompt: humanPrompt.type });
+      syncInteractionTo3D();
+      setRenderTick((t) => t + 1);
+    },
+    [syncInteractionTo3D],
+  );
+
+  const sendOnlineRoundReady = useCallback(() => {
+    if (onlineRoundReadySentRef.current) return;
+    onlineRoundReadySentRef.current = true;
+    setOnlineRoundReadySent(true);
+    onlineAdapterRef.current?.sendRoundReady();
+  }, []);
+
+  const presentOnlineRoundEnd = useCallback(
+    (curState: GameState, result: RoundResult, sync: RoundEndSyncState) => {
+      onlinePromptMetaRef.current = null;
+      activePromptRef.current = null;
+      setActivePrompt(null);
+      setSubChoices(null);
+      setRiichiSelectMode(false);
+      setOnlineTimer(null);
+      setOnlineRoundEndSync(sync);
+      const alreadyReady = sync.readySeats.includes(0);
+      onlineRoundReadySentRef.current = alreadyReady;
+      setOnlineRoundReadySent(alreadyReady);
+      syncInteractionTo3D();
+
+      if (result.type === 'win') {
+        const singleWin = result.winners.length === 1;
+        const reduced = detectReducedMotion();
+        const anyRiichi = result.winners.some((w) => curState.players[w.seat]?.isRiichi);
+        const winPreset = resolveWinVfxPreset(result, tempoRef.current, reduced, anyRiichi, 0);
+        const firstWinner = result.winners[0];
+        audio.playWinCue(winPreset.audioCue);
+        sceneRef.current?.triggerWinCelebrationVfx(
+          winPreset.tier,
+          winPreset.perspective,
+          reduced,
+          firstWinner
+            ? {
+                winType: result.winType,
+                winnerSeat: firstWinner.seat,
+                loserSeat: result.loserSeat,
+                winTileUid: firstWinner.winTile?.uid,
+              }
+            : undefined,
+        );
+        const openWinOverlay = () => {
+          winShowcaseTimerRef.current = null;
+          setWinCinematic({
+            id: nextVfxEventId(),
+            state: curState,
+            result,
+            unifiedSingleWin: singleWin,
+            audioCueAlreadyPlayed: true,
+            resolve: () => {
+              if (singleWin) {
+                sendOnlineRoundReady();
+              } else {
+                setWinCinematic(null);
+                setRoundResultModal({
+                  state: curState,
+                  result,
+                  resolve: sendOnlineRoundReady,
+                });
+              }
+            },
+          });
+        };
+        if (winShowcaseTimerRef.current !== null) {
+          window.clearTimeout(winShowcaseTimerRef.current);
+          winShowcaseTimerRef.current = null;
+        }
+        if (winPreset.tableShowcaseMs > 0) {
+          winShowcaseTimerRef.current = window.setTimeout(
+            openWinOverlay,
+            winPreset.tableShowcaseMs,
+          );
+        } else {
+          openWinOverlay();
+        }
+      } else {
+        setRoundResultModal({
+          state: curState,
+          result,
+          resolve: sendOnlineRoundReady,
+        });
+      }
+    },
+    [sendOnlineRoundReady, syncInteractionTo3D],
+  );
+
   const startNewGame = useCallback(
     (opts?: { practice?: boolean; practiceMode?: GameMode; practiceAiLevel?: number }) => {
+      if (isOnlineMatchRef.current || onlineRoomRef.current) {
+        onlineAdapterRef.current?.leaveRoom();
+        setOnlineRoom(null);
+        setIsOnlineMatch(false);
+        isOnlineMatchRef.current = false;
+        setOnlineTimer(null);
+        setOnlineRoundEndSync(null);
+      }
       if (engineRef.current) {
         engineRef.current.stop();
       }
@@ -509,120 +989,12 @@ export default function App() {
           syncInteractionTo3D();
 
           if (extra.event === 'round_start') {
-            audio.playRoundStart();
-            if (roundSplashTimerRef.current !== null) {
-              window.clearTimeout(roundSplashTimerRef.current);
-            }
-            setRoundSplash({
-              label: getRoundLabel(curState),
-              sub: `${curState.honba}本場 · 供託 ${curState.riichiSticks}`,
-            });
-            roundSplashTimerRef.current = window.setTimeout(() => {
-              setRoundSplash(null);
-              roundSplashTimerRef.current = null;
-            }, 980);
+            triggerRoundStartSplash(curState);
           }
           setRenderTick((t) => t + 1);
         },
         onAnimate: async (event: VisualEvent, signal: AbortSignal | null) => {
-          const reduced = detectReducedMotion();
-          const playerNames = (stateRef.current?.players ?? st.players).map((p) => p.name);
-          const waitFallback = (ms: number) =>
-            new Promise<void>((resolve) => {
-              if (signal?.aborted) {
-                resolve();
-                return;
-              }
-              const t = window.setTimeout(resolve, ms);
-              signal?.addEventListener(
-                'abort',
-                () => {
-                  window.clearTimeout(t);
-                  resolve();
-                },
-                { once: true },
-              );
-            });
-
-          if (event.type === 'riichi_declare') {
-            if (cutInTimerRef.current !== null) {
-              window.clearTimeout(cutInTimerRef.current);
-              cutInTimerRef.current = null;
-            }
-            const ev = buildCutInEvent({
-              kind: 'riichi',
-              label: 'リーチ',
-              seat: event.seat,
-              playerNames,
-              tempo: tempoRef.current,
-              reducedMotion: reduced,
-              isDoubleRiichi: event.isDoubleRiichi,
-            });
-            activeCutInIdRef.current = ev.id;
-            setCutInEvent(ev);
-            cutInTimerRef.current = window.setTimeout(() => {
-              if (activeCutInIdRef.current === ev.id) {
-                setCutInEvent(null);
-              }
-              cutInTimerRef.current = null;
-            }, ev.durationMs);
-
-            if (sceneRef.current?.enabled) {
-              await sceneRef.current.animateEvent(event, signal);
-            } else {
-              audio.playRiichiDeclare(!!event.isDoubleRiichi);
-              await waitFallback(reduced ? 240 : tempoRef.current === 'fast' ? 210 : 340);
-            }
-            return;
-          }
-
-          if (event.type === 'call_banner') {
-            if (cutInTimerRef.current !== null) {
-              window.clearTimeout(cutInTimerRef.current);
-              cutInTimerRef.current = null;
-            }
-            const kind: CutInKind =
-              event.label === 'ロン' ? 'ron' : event.label === 'ツモ' ? 'tsumo' : 'call';
-            const ev = buildCutInEvent({
-              kind,
-              label: event.label,
-              seat: event.seat,
-              seats: event.seats,
-              playerNames,
-              tempo: tempoRef.current,
-              reducedMotion: reduced,
-            });
-            activeCutInIdRef.current = ev.id;
-            setCutInEvent(ev);
-
-            if (sceneRef.current?.enabled) {
-              await sceneRef.current.animateEvent(event, signal);
-            } else {
-              if (kind === 'ron' || kind === 'tsumo') {
-                const winSeats = event.seats && event.seats.length > 0 ? event.seats : [event.seat];
-                const isDealIn =
-                  kind === 'ron' &&
-                  !winSeats.includes(0) &&
-                  stateRef.current?.lastDiscard?.seat === 0;
-                audio.playWinImpact(kind, isDealIn);
-              } else {
-                audio.playCall();
-              }
-              await waitFallback(resolveCutInDurationMs(kind, tempoRef.current, reduced));
-            }
-            if (activeCutInIdRef.current === ev.id) {
-              setCutInEvent(null);
-            }
-            return;
-          }
-
-          if (sceneRef.current?.enabled) {
-            await sceneRef.current.animateEvent(event, signal);
-          } else if (event.type === 'discard') {
-            audio.playDiscard();
-          } else if (event.type === 'riichi') {
-            audio.playRiichi();
-          }
+          await playVisualEvent(event, signal);
         },
         onCancelAnimations: () => {
           resetAllVfx();
@@ -665,20 +1037,54 @@ export default function App() {
           return new Promise<void>((resolve) => {
             if (result.type === 'win') {
               const singleWin = result.winners.length === 1;
-              setWinCinematic({
-                id: nextVfxEventId(),
-                state: curState,
-                result,
-                unifiedSingleWin: singleWin,
-                resolve: () => {
-                  setWinCinematic(null);
-                  if (singleWin) {
-                    resolve();
-                  } else {
-                    setRoundResultModal({ state: curState, result, resolve });
-                  }
-                },
-              });
+              const reduced = detectReducedMotion();
+              const anyRiichi = result.winners.some((w) => curState.players[w.seat]?.isRiichi);
+              const winPreset = resolveWinVfxPreset(result, tempoRef.current, reduced, anyRiichi, 0);
+              const firstWinner = result.winners[0];
+              audio.playWinCue(winPreset.audioCue);
+              sceneRef.current?.triggerWinCelebrationVfx(
+                winPreset.tier,
+                winPreset.perspective,
+                reduced,
+                firstWinner
+                  ? {
+                      winType: result.winType,
+                      winnerSeat: firstWinner.seat,
+                      loserSeat: result.loserSeat,
+                      winTileUid: firstWinner.winTile?.uid,
+                    }
+                  : undefined,
+              );
+              const openWinOverlay = () => {
+                winShowcaseTimerRef.current = null;
+                setWinCinematic({
+                  id: nextVfxEventId(),
+                  state: curState,
+                  result,
+                  unifiedSingleWin: singleWin,
+                  audioCueAlreadyPlayed: true,
+                  resolve: () => {
+                    setWinCinematic(null);
+                    if (singleWin) {
+                      resolve();
+                    } else {
+                      setRoundResultModal({ state: curState, result, resolve });
+                    }
+                  },
+                });
+              };
+              if (winShowcaseTimerRef.current !== null) {
+                window.clearTimeout(winShowcaseTimerRef.current);
+                winShowcaseTimerRef.current = null;
+              }
+              if (winPreset.tableShowcaseMs > 0) {
+                winShowcaseTimerRef.current = window.setTimeout(
+                  openWinOverlay,
+                  winPreset.tableShowcaseMs,
+                );
+              } else {
+                openWinOverlay();
+              }
             } else {
               setRoundResultModal({ state: curState, result, resolve });
             }
@@ -700,7 +1106,7 @@ export default function App() {
         // engine aborted or terminated cleanly
       });
     },
-    [resetAllVfx, syncInteractionTo3D],
+    [playVisualEvent, resetAllVfx, syncInteractionTo3D, triggerRoundStartSplash],
   );
 
   // Mount Three.js scene ONCE
@@ -713,6 +1119,7 @@ export default function App() {
       onHoverTableTile: (tileId) => hoverTableCbRef.current(tileId),
       onClickTile: (tile, pos) => clickCbRef.current(tile, pos),
       onFallback: (reason) => setWebglError(reason),
+      onHandSafeBottomChange: (px) => setHandSafeBottomPx(px),
     });
     sceneRef.current = scene;
 
@@ -731,8 +1138,207 @@ export default function App() {
     setGameState(preview);
     scene.syncState(preview, { event: 'round_start' });
 
+    // Initialize Online WebSocket Client Adapter
+    const adapter = new OnlineClientAdapter({
+      onStatusChange: (st) => setOnlineStatus(st),
+      onRoomJoined: (room) => {
+        setOnlineError(null);
+        setRecoveryPendingMsg(null);
+        setOnlineEntryOpen(false);
+        setOnlineRoom(room);
+        onlineRoomRef.current = room;
+        // Clean ?room= from URL bar without reload once joined
+        if (window.location.search.includes('room=')) {
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('room');
+            window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+          } catch {
+            // ignore
+          }
+        }
+        // Push current client toggle prefs to server
+        adapter.sendPrefs({
+          noCall: noCallRef.current,
+          autoWin: autoWinRef.current,
+          autoTsumogiri: autoTsumogiriRef.current,
+        });
+      },
+      onRoomState: (room) => {
+        setOnlineRoom(room);
+        onlineRoomRef.current = room;
+      },
+      onRoomLeft: () => {
+        onlineAnimAbortRef.current?.abort();
+        onlineAnimAbortRef.current = null;
+        onlinePromptMetaRef.current = null;
+        lastOnlineRoundKeyRef.current = '';
+        setOnlineRoom(null);
+        onlineRoomRef.current = null;
+        setIsOnlineMatch(false);
+        isOnlineMatchRef.current = false;
+        setOnlineTimer(null);
+        setOnlineRoundEndSync(null);
+        setOnlineRoundReadySent(false);
+        onlineRoundReadySentRef.current = false;
+        setRoundResultModal(null);
+        setWinCinematic(null);
+        setActivePrompt(null);
+        activePromptRef.current = null;
+        resetAllVfx();
+        setScreen('title');
+        screenRef.current = 'title';
+        document.body.dataset.state = 'title';
+        sceneRef.current?.setMode('title');
+      },
+      onRoomError: (code, message) => {
+        setRecoveryPendingMsg(null);
+        setOnlineError({ code, message });
+      },
+      onRecoveryPending: (_roomCode, _nickname, message) => {
+        setOnlineError(null);
+        setRecoveryPendingMsg(message);
+      },
+      onRecoveryDenied: (message) => {
+        setRecoveryPendingMsg(null);
+        setOnlineError({ code: 'RECOVERY_DENIED', message });
+      },
+      onGameSnapshot: (payload) => {
+        engineRef.current?.stop();
+        onlineAnimAbortRef.current?.abort();
+        onlineAnimAbortRef.current = null;
+        if (winShowcaseTimerRef.current !== null) {
+          window.clearTimeout(winShowcaseTimerRef.current);
+          winShowcaseTimerRef.current = null;
+        }
+        setOnlineError(null);
+        setRecoveryPendingMsg(null);
+        setOnlineEntryOpen(false);
+        setOnlineRoom(payload.room);
+        onlineRoomRef.current = payload.room;
+        setIsOnlineMatch(true);
+        isOnlineMatchRef.current = true;
+        setIsPracticeMatch(false);
+        isPracticeMatchRef.current = false;
+
+        const hydrated = hydrateClientGameState(payload.state);
+        stateRef.current = hydrated;
+        setGameState(hydrated);
+        setOnlineTimer(payload.timer);
+        setOnlineRoundEndSync(payload.roundEndSync);
+
+        const roundKey = `${hydrated.roundCount}:${hydrated.honba}:${hydrated.dealer}`;
+        const allRiversEmpty = hydrated.players.every((p) => p.discards.length === 0);
+        const isFreshRound =
+          !payload.roundEndSync &&
+          allRiversEmpty &&
+          lastOnlineRoundKeyRef.current !== roundKey;
+
+        if (!payload.roundEndSync) {
+          setWinCinematic(null);
+          setRoundResultModal(null);
+          setOnlineRoundReadySent(false);
+          onlineRoundReadySentRef.current = false;
+        }
+
+        if (screenRef.current !== 'playing' && screenRef.current !== 'paused') {
+          setScreen('playing');
+          screenRef.current = 'playing';
+          document.body.dataset.state = 'playing';
+          sceneRef.current?.setMode('playing');
+          sceneRef.current?.setTempo(tempoRef.current);
+        }
+
+        sceneRef.current?.syncState(
+          hydrated,
+          isFreshRound ? { event: 'round_start' } : undefined,
+        );
+
+        if (isFreshRound) {
+          lastOnlineRoundKeyRef.current = roundKey;
+          triggerRoundStartSplash(hydrated);
+        }
+
+        if (payload.roundEndSync && hydrated.lastRoundResult) {
+          presentOnlineRoundEnd(hydrated, hydrated.lastRoundResult, payload.roundEndSync);
+        } else {
+          applyOnlinePrompt(hydrated, payload.prompt);
+        }
+        setRenderTick((t) => t + 1);
+      },
+      onGameEvent: (payload) => {
+        const hydrated = hydrateClientGameState(payload.state);
+        stateRef.current = hydrated;
+        setGameState(hydrated);
+        sceneRef.current?.syncState(hydrated);
+
+        onlineAnimAbortRef.current?.abort();
+        const ctrl = new AbortController();
+        onlineAnimAbortRef.current = ctrl;
+        void playVisualEvent(payload.event, ctrl.signal);
+        setRenderTick((t) => t + 1);
+      },
+      onGamePrompt: (_version, prompt) => {
+        const cur = stateRef.current;
+        if (!cur) return;
+        applyOnlinePrompt(cur, prompt);
+      },
+      onGameTimer: (_version, timer, roundEndSync) => {
+        setOnlineTimer(timer);
+        if (roundEndSync !== undefined) {
+          setOnlineRoundEndSync(roundEndSync);
+          if (roundEndSync && roundEndSync.readySeats.includes(0)) {
+            onlineRoundReadySentRef.current = true;
+            setOnlineRoundReadySent(true);
+          }
+        }
+      },
+      onRoundEnd: (payload) => {
+        const hydrated = hydrateClientGameState(payload.state);
+        stateRef.current = hydrated;
+        setGameState(hydrated);
+        sceneRef.current?.syncState(hydrated);
+        presentOnlineRoundEnd(hydrated, payload.result, payload.roundEndSync);
+        setRenderTick((t) => t + 1);
+      },
+      onGameOver: (payload) => {
+        if (winShowcaseTimerRef.current !== null) {
+          window.clearTimeout(winShowcaseTimerRef.current);
+          winShowcaseTimerRef.current = null;
+        }
+        const hydrated = hydrateClientGameState(payload.state);
+        stateRef.current = hydrated;
+        setGameState(hydrated);
+        setOnlineRoom(payload.room);
+        onlineRoomRef.current = payload.room;
+        setOnlineTimer(null);
+        setOnlineRoundEndSync(null);
+        setWinCinematic(null);
+        setRoundResultModal(null);
+        applyOnlinePrompt(hydrated, null);
+        sceneRef.current?.syncState(hydrated);
+        setScreen('gameover');
+        screenRef.current = 'gameover';
+        document.body.dataset.state = 'gameover';
+        setRenderTick((t) => t + 1);
+      },
+    });
+    onlineAdapterRef.current = adapter;
+
+    void fetchOnlineServerConfig().then((cfg) => {
+      setOnlineAvailable(cfg.onlineAvailable);
+    });
+
     const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1') {
+    const inviteCodeParam = normalizeRoomCode(params.get('room') || '');
+    const savedSession = loadSavedOnlineSession();
+
+    if (savedSession) {
+      adapter.reconnectSavedSession(savedSession);
+    } else if (inviteCodeParam.length === 6) {
+      setInitialInviteCode(inviteCodeParam);
+      setOnlineEntryOpen(true);
+    } else if (params.get('autostart') === '1') {
       window.setTimeout(() => {
         startNewGame();
       }, 20);
@@ -809,15 +1415,56 @@ export default function App() {
                   : p.isRiichi,
             })),
           };
-          setWinCinematic({
-            id: nextVfxEventId(),
-            state: clonedState,
-            result: debugResult,
-            unifiedSingleWin: debugResult.winners.length === 1,
-            resolve: () => {
-              setWinCinematic(null);
-            },
-          });
+          const reduced = detectReducedMotion();
+          const anyRiichi = debugResult.winners.some((w) => clonedState.players[w.seat]?.isRiichi);
+          const winPreset = resolveWinVfxPreset(debugResult, tempoRef.current, reduced, anyRiichi, 0);
+          const firstWinner = debugResult.winners[0];
+          if (winShowcaseTimerRef.current !== null) {
+            window.clearTimeout(winShowcaseTimerRef.current);
+            winShowcaseTimerRef.current = null;
+          }
+          audio.playWinCue(winPreset.audioCue);
+          sceneRef.current?.triggerWinCelebrationVfx(
+            winPreset.tier,
+            winPreset.perspective,
+            reduced,
+            firstWinner
+              ? {
+                  winType: debugResult.winType,
+                  winnerSeat: firstWinner.seat,
+                  loserSeat: debugResult.loserSeat,
+                  winTileUid: firstWinner.winTile?.uid,
+                }
+              : undefined,
+          );
+          if (options?.only3d) {
+            setWinCinematic(null);
+            return;
+          }
+          const openDebugOverlay = () => {
+            winShowcaseTimerRef.current = null;
+            setWinCinematic({
+              id: nextVfxEventId(),
+              state: clonedState,
+              result: debugResult,
+              unifiedSingleWin: debugResult.winners.length === 1,
+              initialSkipAct2: options?.skipAct2,
+              act2HoldMsOverride: options?.act2HoldMs,
+              audioCueAlreadyPlayed: true,
+              resolve: () => {
+                setWinCinematic(null);
+              },
+            });
+          };
+          if (!options?.skipShowcase && !options?.skipAct2 && winPreset.tableShowcaseMs > 0) {
+            setWinCinematic(null);
+            winShowcaseTimerRef.current = window.setTimeout(
+              openDebugOverlay,
+              winPreset.tableShowcaseMs,
+            );
+          } else {
+            openDebugOverlay();
+          }
         },
         clear: () => {
           resetAllVfx();
@@ -830,6 +1477,9 @@ export default function App() {
       if (window.__mjVfxDebug) {
         delete window.__mjVfxDebug;
       }
+      onlineAnimAbortRef.current?.abort();
+      onlineAdapterRef.current?.disconnect();
+      onlineAdapterRef.current = null;
       resetAllVfx();
       engineRef.current?.stop();
       scene.dispose();
@@ -875,6 +1525,9 @@ export default function App() {
     (v: boolean) => {
       setNoCall(v);
       noCallRef.current = v;
+      if (onlineRoomRef.current) {
+        onlineAdapterRef.current?.sendPrefs({ noCall: v });
+      }
       if (
         v &&
         activePromptRef.current?.type === 'claim' &&
@@ -885,6 +1538,22 @@ export default function App() {
     },
     [resolveHumanPrompt],
   );
+
+  const toggleAutoWin = useCallback((v: boolean) => {
+    setAutoWin(v);
+    autoWinRef.current = v;
+    if (onlineRoomRef.current) {
+      onlineAdapterRef.current?.sendPrefs({ autoWin: v });
+    }
+  }, []);
+
+  const toggleAutoTsumogiri = useCallback((v: boolean) => {
+    setAutoTsumogiri(v);
+    autoTsumogiriRef.current = v;
+    if (onlineRoomRef.current) {
+      onlineAdapterRef.current?.sendPrefs({ autoTsumogiri: v });
+    }
+  }, []);
 
   const toggleRiichiSelect = useCallback(
     (val: boolean) => {
@@ -898,7 +1567,38 @@ export default function App() {
     [syncInteractionTo3D],
   );
 
+  const handleLeaveOnlineRoom = useCallback(() => {
+    onlineAnimAbortRef.current?.abort();
+    onlineAnimAbortRef.current = null;
+    onlinePromptMetaRef.current = null;
+    lastOnlineRoundKeyRef.current = '';
+    onlineAdapterRef.current?.leaveRoom();
+    setOnlineRoom(null);
+    onlineRoomRef.current = null;
+    setIsOnlineMatch(false);
+    isOnlineMatchRef.current = false;
+    setOnlineTimer(null);
+    setOnlineRoundEndSync(null);
+    setOnlineRoundReadySent(false);
+    onlineRoundReadySentRef.current = false;
+    setOnlineError(null);
+    setRecoveryPendingMsg(null);
+    resetAllVfx();
+    setRoundResultModal(null);
+    setWinCinematic(null);
+    setActivePrompt(null);
+    activePromptRef.current = null;
+    setScreen('title');
+    screenRef.current = 'title';
+    document.body.dataset.state = 'title';
+    sceneRef.current?.setMode('title');
+  }, [resetAllVfx]);
+
   const returnToTitle = useCallback(() => {
+    if (isOnlineMatchRef.current || onlineRoomRef.current) {
+      handleLeaveOnlineRoom();
+      return;
+    }
     engineRef.current?.stop();
     resetAllVfx();
     setRoundResultModal(null);
@@ -916,7 +1616,7 @@ export default function App() {
     screenRef.current = 'title';
     document.body.dataset.state = 'title';
     sceneRef.current?.setMode('title');
-  }, [resetAllVfx]);
+  }, [handleLeaveOnlineRoom, resetAllVfx]);
 
   // Global keyboard bindings (Enter/Space on Title, P/Esc Pause, V Camera, M Mute, Arrow keys + Enter for 3D hand)
   useEffect(() => {
@@ -951,12 +1651,20 @@ export default function App() {
         return;
       }
 
+      if (ev.key === 'Escape' && onlineEntryOpenRef.current) {
+        ev.preventDefault();
+        setOnlineEntryOpen(false);
+        return;
+      }
+
       if (screenRef.current === 'title') {
         if (
           (ev.key === 'Enter' || ev.key === ' ') &&
           !showStats &&
           !showRulesRef.current &&
-          !showPracticeRef.current
+          !showPracticeRef.current &&
+          !onlineEntryOpenRef.current &&
+          !onlineRoomRef.current
         ) {
           ev.preventDefault();
           startNewGame();
@@ -1085,6 +1793,8 @@ export default function App() {
     <main
       className="relative w-screen h-screen overflow-hidden bg-[#091913]"
       data-screen={screen}
+      data-online={isOnlineMatch ? '1' : '0'}
+      data-room-code={onlineRoom?.roomCode ?? ''}
       data-turn={curState ? curState.turn : -1}
       data-human-hand-count={humanHandCount}
       data-human-river-count={humanRiverCount}
@@ -1112,13 +1822,18 @@ export default function App() {
       )}
 
       {/* Title Screen */}
-      {screen === 'title' && (
+      {screen === 'title' && (!onlineRoom || onlineRoom.phase !== 'lobby') && (
         <TitleOverlay
           mode={mode}
           aiLevel={aiLevel}
           onChangeMode={setMode}
           onChangeAiLevel={setAiLevel}
           onStart={() => startNewGame({ practice: false })}
+          onOpenOnline={() => {
+            setOnlineError(null);
+            setRecoveryPendingMsg(null);
+            setOnlineEntryOpen(true);
+          }}
           onOpenPractice={() => setShowPractice(true)}
           onOpenRules={() => setShowRules(true)}
           onOpenStats={() => setShowStats(true)}
@@ -1142,12 +1857,14 @@ export default function App() {
           assistEnabled={assistEnabled}
           recommendation={recommendation}
           noCall={noCall}
+          autoWin={autoWin}
           autoTsumogiri={autoTsumogiri}
           twoClick={twoClick}
           hoverWaitPopup={hoverWaitPopup}
           currentTenpaiPopup={currentTenpaiPopup}
           hoveredTableTile={hoveredTableTile}
           scoreDisplayMode={scoreDisplayMode}
+          handSafeBottomPx={handSafeBottomPx}
           onToggleScoreDisplayMode={() =>
             setScoreDisplayMode((m) => (m === 'absolute' ? 'diff' : 'absolute'))
           }
@@ -1156,6 +1873,10 @@ export default function App() {
           practiceStats={practiceStats}
           onOpenPractice={() => setShowPractice(true)}
           onDismissFeedback={() => setLastDiscardFeedback(null)}
+          isOnline={isOnlineMatch}
+          onlineRoom={onlineRoom}
+          onlineTimer={onlineTimer}
+          onlineConnectionStatus={onlineStatus}
           onResolvePrompt={resolveHumanPrompt}
           onToggleRiichiSelect={toggleRiichiSelect}
           onSetSubChoices={setSubChoices}
@@ -1183,12 +1904,79 @@ export default function App() {
             syncInteractionTo3D();
           }}
           onToggleNoCall={toggleNoCall}
-          onToggleAutoTsumogiri={setAutoTsumogiri}
+          onToggleAutoWin={toggleAutoWin}
+          onToggleAutoTsumogiri={toggleAutoTsumogiri}
           onToggleTwoClick={(v) => {
             setTwoClick(v);
             selectedUidRef.current = -1;
             syncInteractionTo3D();
           }}
+        />
+      )}
+
+      {/* Host-Approved Cross-Tab Seat Recovery Banner During Active Match */}
+      {isOnlineMatch &&
+        onlineRoom?.isHost &&
+        onlineRoom.pendingRecoveryRequests.length > 0 && (
+          <RecoveryApprovalBanner
+            requests={onlineRoom.pendingRecoveryRequests}
+            onRespond={(reqId, approve) =>
+              onlineAdapterRef.current?.respondSeatRecovery(reqId, approve)
+            }
+          />
+        )}
+
+      {/* Online Entry Modal (Create / Join Private Room) */}
+      {onlineEntryOpen && !onlineRoom && (
+        <OnlineEntryModal
+          initialRoomCode={initialInviteCode}
+          onlineAvailable={onlineAvailable}
+          connectionStatus={onlineStatus}
+          errorMsg={onlineError?.message ?? null}
+          errorCode={onlineError?.code ?? null}
+          recoveryPendingMsg={recoveryPendingMsg}
+          onCreateRoom={(nickname, cfg: Partial<OnlineRoomConfig>) => {
+            setOnlineError(null);
+            setRecoveryPendingMsg(null);
+            onlineAdapterRef.current?.createRoom(nickname, {
+              mode,
+              cpuLevel: (aiLevel === 1 || aiLevel === 3 ? aiLevel : 2) as 1 | 2 | 3,
+              ...cfg,
+            });
+          }}
+          onJoinRoom={(roomCode, nickname) => {
+            setOnlineError(null);
+            setRecoveryPendingMsg(null);
+            onlineAdapterRef.current?.joinRoom(roomCode, nickname);
+          }}
+          onRequestRecovery={(roomCode, nickname) => {
+            setOnlineError(null);
+            onlineAdapterRef.current?.requestSeatRecovery(roomCode, nickname);
+          }}
+          onClose={() => {
+            setOnlineEntryOpen(false);
+            setOnlineError(null);
+            setRecoveryPendingMsg(null);
+          }}
+        />
+      )}
+
+      {/* Online Waiting Room (Lobby) */}
+      {onlineRoom && onlineRoom.phase === 'lobby' && (
+        <OnlineWaitingRoom
+          room={onlineRoom}
+          connectionStatus={onlineStatus}
+          errorMsg={onlineError?.message ?? null}
+          onUpdateConfig={(patch) => onlineAdapterRef.current?.updateConfig(patch)}
+          onToggleReady={(ready) => onlineAdapterRef.current?.setReady(ready)}
+          onStartMatch={() => {
+            setOnlineError(null);
+            onlineAdapterRef.current?.startMatch();
+          }}
+          onLeaveRoom={handleLeaveOnlineRoom}
+          onRespondRecovery={(reqId, approve) =>
+            onlineAdapterRef.current?.respondSeatRecovery(reqId, approve)
+          }
         />
       )}
 
@@ -1199,7 +1987,13 @@ export default function App() {
           result={roundResultModal.result}
           isPracticeMatch={isPracticeMatch}
           practiceStats={practiceStats}
+          onlineRoundEndSync={isOnlineMatch ? onlineRoundEndSync : null}
+          onlineReadySent={isOnlineMatch ? onlineRoundReadySent : false}
           onContinue={() => {
+            if (isOnlineMatch) {
+              sendOnlineRoundReady();
+              return;
+            }
             const r = roundResultModal.resolve;
             setRoundResultModal(null);
             r();
@@ -1217,6 +2011,11 @@ export default function App() {
           tempo={tempo}
           isPracticeMatch={isPracticeMatch}
           practiceStats={practiceStats}
+          initialSkipAct2={winCinematic.initialSkipAct2}
+          act2HoldMsOverride={winCinematic.act2HoldMsOverride}
+          audioCueAlreadyPlayed={winCinematic.audioCueAlreadyPlayed}
+          onlineRoundEndSync={isOnlineMatch ? onlineRoundEndSync : null}
+          onlineReadySent={isOnlineMatch ? onlineRoundReadySent : false}
           onDismiss={winCinematic.resolve}
         />
       )}
@@ -1227,8 +2026,17 @@ export default function App() {
           state={curState}
           isPracticeMatch={isPracticeMatch}
           practiceStats={practiceStats}
-          onPlayAgain={() => startNewGame({ practice: isPracticeMatch })}
+          isOnline={isOnlineMatch}
+          isOnlineHost={Boolean(onlineRoom?.isHost)}
+          onPlayAgain={() => {
+            if (isOnlineMatch) {
+              onlineAdapterRef.current?.rematch();
+              return;
+            }
+            startNewGame({ practice: isPracticeMatch });
+          }}
           onReturnTitle={returnToTitle}
+          onLeaveOnline={handleLeaveOnlineRoom}
         />
       )}
 
@@ -1242,6 +2050,8 @@ export default function App() {
           muted={muted}
           isPracticeMatch={isPracticeMatch}
           practiceStats={practiceStats}
+          isOnline={isOnlineMatch}
+          onLeaveOnline={handleLeaveOnlineRoom}
           onChangeMode={setMode}
           onChangeAiLevel={setAiLevel}
           onChangeTempo={handleChangeTempo}

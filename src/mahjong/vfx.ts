@@ -8,9 +8,37 @@ import type { MatchTempo } from './runtime';
 
 export type CutInKind = 'riichi' | 'ron' | 'tsumo' | 'call';
 export type SeatRelation = '自家' | '下家' | '対面' | '上家';
-export type WinTier = 'standard' | 'mangan' | 'baiman' | 'yakuman';
+export type WinTier =
+  | 'standard'
+  | 'mangan'
+  | 'haneman'
+  | 'baiman'
+  | 'sanbaiman'
+  | 'yakuman';
+export type RankMotif =
+  | 'none'
+  | 'sakura'
+  | 'lightning'
+  | 'inferno'
+  | 'twin_dragon'
+  | 'golden_dragon';
 export type WinPerspective = 'self_win' | 'deal_in' | 'other_win';
-export type AudioCueId = 'win' | 'mangan' | 'baiman' | 'yakuman' | 'deal_in' | 'other_win';
+export type AudioCueId =
+  | 'win'
+  | 'mangan'
+  | 'haneman'
+  | 'baiman'
+  | 'sanbaiman'
+  | 'yakuman'
+  | 'deal_in'
+  | 'other_win';
+
+export interface WinTileTarget {
+  winType: 'ron' | 'tsumo' | 'chankan';
+  winnerSeat: number;
+  loserSeat: number;
+  winTileUid?: number;
+}
 
 export interface CutInEvent {
   id: number;
@@ -28,12 +56,18 @@ export interface CutInEvent {
 
 export interface WinVfxPreset {
   tier: WinTier;
+  motif: RankMotif;
   tierLabel: string;
+  tierSubtitle: string;
   perspective: WinPerspective;
   phase1Ms: number;
+  tableShowcaseMs: number;
+  act2SplashMs: number;
   skipGuardMs: number;
   uraRevealMs: number;
   particleCount: number;
+  pillarStrength: number;
+  spotlightStrength: number;
   cameraPunchMs: number;
   audioCue: AudioCueId;
   stampImpact: boolean;
@@ -72,13 +106,24 @@ export function getSeatRelation(seat: number, humanSeat = 0): SeatRelation {
 const TIER_RANK: Record<WinTier, number> = {
   standard: 0,
   mangan: 1,
-  baiman: 2,
-  yakuman: 3,
+  haneman: 2,
+  baiman: 3,
+  sanbaiman: 4,
+  yakuman: 5,
+};
+
+const TIER_MOTIF: Record<WinTier, RankMotif> = {
+  standard: 'none',
+  mangan: 'sakura',
+  haneman: 'lightning',
+  baiman: 'inferno',
+  sanbaiman: 'twin_dragon',
+  yakuman: 'golden_dragon',
 };
 
 /**
  * Maps directly from the engine's finalized ScoreResult classification
- * (isYakuman + limitLabel) to the 4 VFX tiers without recalculating from han.
+ * (isYakuman + limitLabel) to the 6 VFX tiers without recalculating from han.
  */
 export function resolveScoreTier(
   score: Pick<ScoreResult, 'isYakuman' | 'limitLabel'> | null | undefined,
@@ -88,10 +133,16 @@ export function resolveScoreTier(
   if (score.isYakuman || lbl === '役満' || lbl === '数え役満') {
     return { tier: 'yakuman', label: lbl || '役満' };
   }
-  if (lbl === '三倍満' || lbl === '倍満') {
+  if (lbl === '三倍満') {
+    return { tier: 'sanbaiman', label: lbl };
+  }
+  if (lbl === '倍満') {
     return { tier: 'baiman', label: lbl };
   }
-  if (lbl === '跳満' || lbl === '満貫') {
+  if (lbl === '跳満') {
+    return { tier: 'haneman', label: lbl };
+  }
+  if (lbl === '満貫') {
     return { tier: 'mangan', label: lbl };
   }
   return { tier: 'standard', label: '和了' };
@@ -134,27 +185,27 @@ export function resolveCutInDurationMs(
   if (reducedMotion) {
     if (kind === 'call') return 350;
     if (kind === 'riichi') return 600;
-    return 500; // ron / tsumo Phase 1
+    return 650; // ron / tsumo Phase 1
   }
   if (tempo === 'fast') {
     if (kind === 'call') return 300;
-    if (kind === 'riichi') return 500;
-    return 450; // ron / tsumo Phase 1
+    if (kind === 'riichi') return 550;
+    return 680; // ron / tsumo Phase 1
   }
   // normal
   if (kind === 'call') return 550;
-  if (kind === 'riichi') return 950;
-  return 850; // ron / tsumo Phase 1
+  if (kind === 'riichi') return 1050;
+  return 1250; // ron / tsumo Phase 1
 }
 
 export function resolveCameraPunchMs(tempo: MatchTempo, reducedMotion: boolean): number {
   if (reducedMotion) return 0;
-  return tempo === 'fast' ? 180 : 300;
+  return tempo === 'fast' ? 200 : 340;
 }
 
 export function resolveSkipGuardMs(tempo: MatchTempo, reducedMotion: boolean): number {
   if (reducedMotion || tempo === 'fast') return 150;
-  return 250;
+  return 260;
 }
 
 export function resolveUraRevealMs(
@@ -163,7 +214,69 @@ export function resolveUraRevealMs(
   reducedMotion: boolean,
 ): number {
   if (!hasRiichiWinner || reducedMotion) return 0;
-  return tempo === 'fast' ? 220 : 400;
+  return tempo === 'fast' ? 340 : 650;
+}
+
+/**
+ * Unobstructed 3D tabletop celebration beat between Act 1 (Ron/Tsumo cut-in)
+ * and Act 2/3 full-screen overlay so 3D dragons, lightning, flames, sakura,
+ * and winning-tile spotlight can shine clearly on the table.
+ */
+export function resolveTableShowcaseMs(
+  tier: WinTier,
+  perspective: WinPerspective,
+  tempo: MatchTempo,
+  reducedMotion: boolean,
+): number {
+  if (reducedMotion) return 0;
+
+  let ms = 0;
+  if (perspective === 'deal_in') {
+    ms = 520;
+  } else if (perspective === 'other_win') {
+    ms = tier === 'yakuman' ? 780 : 280;
+  } else {
+    const baseMs: Record<WinTier, number> = {
+      standard: 360,
+      mangan: 680,
+      haneman: 780,
+      baiman: 880,
+      sanbaiman: 980,
+      yakuman: 1100,
+    };
+    ms = baseMs[tier];
+  }
+
+  if (tempo === 'fast') return Math.round(ms * 0.55);
+  return ms;
+}
+
+/**
+ * Resolves Act 2 full-screen Mahjong Soul-style rank climax duration.
+ * Standard wins stay snappy (0 ms); Mangan+ self-wins and opponent Yakuman trigger full-screen climax.
+ */
+export function resolveAct2SplashMs(
+  tier: WinTier,
+  perspective: WinPerspective,
+  tempo: MatchTempo,
+  reducedMotion: boolean,
+): number {
+  if (reducedMotion) return 0;
+  if (tier === 'standard') return 0;
+  if (perspective === 'deal_in') return 0;
+  if (perspective === 'other_win' && tier !== 'yakuman') return 0;
+
+  const baseMs: Record<WinTier, number> = {
+    standard: 0,
+    mangan: 2150,
+    haneman: 2400,
+    baiman: 2650,
+    sanbaiman: 2900,
+    yakuman: 3250,
+  };
+  const ms = baseMs[tier];
+  if (tempo === 'fast') return Math.round(ms * 0.56);
+  return ms;
 }
 
 export function buildCutInEvent(input: CutInBuildInput): CutInEvent {
@@ -206,26 +319,77 @@ export function resolveWinVfxPreset(
   const winnerSeats = result.winners.map((w) => w.seat);
   const perspective = resolveWinPerspective(winnerSeats, result.loserSeat, humanSeat);
   const { tier, label } = resolveHighestWinTier(result.winners);
+  const motif: RankMotif = perspective === 'deal_in' ? 'none' : TIER_MOTIF[tier];
   const phase1Ms = resolveCutInDurationMs(
     result.winType === 'tsumo' ? 'tsumo' : 'ron',
     tempo,
     reducedMotion,
   );
+  const tableShowcaseMs = resolveTableShowcaseMs(tier, perspective, tempo, reducedMotion);
+  const act2SplashMs = resolveAct2SplashMs(tier, perspective, tempo, reducedMotion);
   const skipGuardMs = resolveSkipGuardMs(tempo, reducedMotion);
   const uraRevealMs = resolveUraRevealMs(hasRiichiWinner, tempo, reducedMotion);
   const cameraPunchMs = resolveCameraPunchMs(tempo, reducedMotion);
 
   const baseParticles: Record<WinTier, number> = {
-    standard: 18,
-    mangan: 42,
-    baiman: 64,
-    yakuman: 88,
+    standard: 30,
+    mangan: 72,
+    haneman: 96,
+    baiman: 118,
+    sanbaiman: 138,
+    yakuman: 160,
   };
   let particleCount = baseParticles[tier];
   if (perspective === 'other_win') particleCount = Math.round(particleCount * 0.55);
   if (perspective === 'deal_in') particleCount = Math.round(particleCount * 0.72);
-  if (tempo === 'fast') particleCount = Math.round(particleCount * 0.65);
+  if (tempo === 'fast') particleCount = Math.round(particleCount * 0.7);
   if (reducedMotion) particleCount = 0;
+
+  const basePillar: Record<WinTier, number> = {
+    standard: 0.35,
+    mangan: 0.62,
+    haneman: 0.74,
+    baiman: 0.85,
+    sanbaiman: 0.93,
+    yakuman: 1.0,
+  };
+  let pillarStrength = basePillar[tier];
+  if (perspective === 'other_win') pillarStrength *= 0.5;
+  if (perspective === 'deal_in') pillarStrength *= 0.75;
+  if (reducedMotion) pillarStrength = 0;
+
+  const baseSpotlight: Record<WinTier, number> = {
+    standard: 0.55,
+    mangan: 0.76,
+    haneman: 0.84,
+    baiman: 0.9,
+    sanbaiman: 0.95,
+    yakuman: 1.0,
+  };
+  let spotlightStrength = baseSpotlight[tier];
+  if (perspective === 'other_win') spotlightStrength *= 0.6;
+  if (perspective === 'deal_in') spotlightStrength *= 0.75;
+  if (reducedMotion) spotlightStrength = 0.25;
+
+  let tierSubtitle = '';
+  if (perspective === 'deal_in') {
+    tierSubtitle =
+      tier === 'yakuman'
+        ? '致命の役満放銃'
+        : tier === 'sanbaiman' || tier === 'baiman'
+          ? '痛恨の大打点放銃'
+          : '放銃失点';
+  } else if (tier === 'yakuman') {
+    tierSubtitle = '金龍降臨 · 天地鳴動';
+  } else if (tier === 'sanbaiman') {
+    tierSubtitle = '蒼穹双龍 · 極光嵐';
+  } else if (tier === 'baiman') {
+    tierSubtitle = '紅蓮業火 · 鳳凰翼';
+  } else if (tier === 'haneman') {
+    tierSubtitle = '紫電一閃 · 蒼雷撃';
+  } else if (tier === 'mangan') {
+    tierSubtitle = '桜花絢爛 · 金波満貫';
+  }
 
   let audioCue: AudioCueId;
   if (perspective === 'deal_in') {
@@ -238,12 +402,18 @@ export function resolveWinVfxPreset(
 
   return {
     tier,
+    motif,
     tierLabel: label,
+    tierSubtitle,
     perspective,
     phase1Ms,
+    tableShowcaseMs,
+    act2SplashMs,
     skipGuardMs,
     uraRevealMs,
     particleCount,
+    pillarStrength,
+    spotlightStrength,
     cameraPunchMs,
     audioCue,
     stampImpact: !reducedMotion && (tier !== 'standard' || perspective === 'deal_in'),
@@ -264,7 +434,9 @@ export function detectReducedMotion(): boolean {
 export type DebugWinScenarioKey =
   | 'standard'
   | 'mangan'
+  | 'haneman'
   | 'baiman'
+  | 'sanbaiman'
   | 'yakuman'
   | 'deal_in'
   | 'other_win'
@@ -331,6 +503,53 @@ export function createDebugWinResult(
     };
   }
 
+  if (scenario === 'sanbaiman') {
+    const hand = mkHand([18, 19, 20, 20, 21, 22, 22, 23, 24, 24, 25, 26, 21, 21], 5);
+    return {
+      type: 'win',
+      winType: 'tsumo',
+      loserSeat: -1,
+      dealerKept: false,
+      deltas: [24000, -12000, -6000, -6000],
+      winners: [
+        {
+          seat: 0,
+          name: pNames[0] || 'あなた',
+          hand,
+          melds: [],
+          winTile: hand[13],
+          score: {
+            decomp: DEBUG_DECOMP,
+            isYakuman: false,
+            han: 11,
+            yakuHan: 9,
+            doraHan: 2,
+            fu: 30,
+            limitLabel: '三倍満',
+            basePoints: 6000,
+            yakuList: [
+              { name: '立直', han: 1 },
+              { name: '門前清自摸和', han: 1 },
+              { name: '清一色', han: 6 },
+              { name: '一盃口', han: 1 },
+              { name: '赤ドラ', han: 1 },
+              { name: 'ドラ', han: 1 },
+            ],
+            payment: {
+              fromDealer: 12000,
+              fromNonDealer: 6000,
+              fromDiscard: 0,
+              rawTotal: 24000,
+              honbaBonus: 0,
+              riichiBonus: 0,
+              totalGain: 24000,
+            },
+          },
+        },
+      ],
+    };
+  }
+
   if (scenario === 'baiman') {
     const hand = mkHand([1, 2, 3, 4, 5, 6, 11, 12, 13, 13, 14, 15, 22, 22], 3);
     return {
@@ -372,6 +591,52 @@ export function createDebugWinResult(
               honbaBonus: 0,
               riichiBonus: 0,
               totalGain: 16000,
+            },
+          },
+        },
+      ],
+    };
+  }
+
+  if (scenario === 'haneman') {
+    const hand = mkHand([1, 2, 3, 10, 11, 12, 19, 20, 21, 22, 23, 24, 31, 31], 9);
+    return {
+      type: 'win',
+      winType: 'ron',
+      loserSeat: 2,
+      dealerKept: false,
+      deltas: [12000, 0, -12000, 0],
+      winners: [
+        {
+          seat: 0,
+          name: pNames[0] || 'あなた',
+          hand,
+          melds: [],
+          winTile: hand[13],
+          score: {
+            decomp: DEBUG_DECOMP,
+            isYakuman: false,
+            han: 6,
+            yakuHan: 4,
+            doraHan: 2,
+            fu: 30,
+            limitLabel: '跳満',
+            basePoints: 3000,
+            yakuList: [
+              { name: '立直', han: 1 },
+              { name: '一発', han: 1 },
+              { name: '三色同順', han: 2 },
+              { name: '赤ドラ', han: 1 },
+              { name: 'ドラ', han: 1 },
+            ],
+            payment: {
+              fromDealer: 0,
+              fromNonDealer: 0,
+              fromDiscard: 12000,
+              rawTotal: 12000,
+              honbaBonus: 0,
+              riichiBonus: 0,
+              totalGain: 12000,
             },
           },
         },

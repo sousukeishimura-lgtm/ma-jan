@@ -160,7 +160,7 @@ function translateClientPrompt(prompt: ClientPromptPayload): {
 
 interface MjVfxDebugApi {
   triggerCutIn: (
-    kind: 'riichi' | 'double_riichi' | 'ron' | 'multi_ron' | 'tsumo' | 'call',
+    kind: 'riichi' | 'double_riichi' | 'ron' | 'multi_ron' | 'tsumo' | 'call' | 'ankan',
     seat?: number,
     holdMs?: number,
   ) => void;
@@ -174,6 +174,7 @@ interface MjVfxDebugApi {
       skipShowcase?: boolean;
     },
   ) => void;
+  setupAnkanPrompt?: (count?: 1 | 2) => boolean;
   clear: () => void;
 }
 
@@ -278,7 +279,7 @@ export default function App() {
   const focusedIndexRef = useRef(-1);
 
   const [subChoices, setSubChoices] = useState<{
-    type: 'chi' | 'pon';
+    type: 'chi' | 'pon' | 'ankan';
     candidates: Tile[][];
   } | null>(null);
 
@@ -1405,7 +1406,9 @@ export default function App() {
               ? 'ロン'
               : cutKind === 'tsumo'
                 ? 'ツモ'
-                : 'ポン';
+                : kind === 'ankan'
+                  ? '暗槓'
+                  : 'ポン';
           const ev = buildCutInEvent({
             kind: cutKind,
             label,
@@ -1501,6 +1504,72 @@ export default function App() {
           } else {
             openDebugOverlay();
           }
+        },
+        setupAnkanPrompt: (count = 1) => {
+          const eng = engineRef.current;
+          const curSt = stateRef.current;
+          const existingPrompt = activePromptRef.current;
+          if (!eng || !curSt || existingPrompt?.type !== 'self') return false;
+          const p0 = curSt.players[0];
+          const targetCount = count === 2 ? 2 : 1;
+          // Gather all 4 copies of `targetCount` distinct tile IDs from remaining wall / other hands into seat 0
+          const chosenIds: number[] = [];
+          const tryCollectTileId = (tid: number): boolean => {
+            const have = p0.hand.filter((t) => t.id === tid).length;
+            const need = 4 - have;
+            if (need <= 0) return true;
+            const sources: Array<{ arr: Tile[]; idx: number }> = [];
+            for (let wi = curSt.drawCursor; wi < curSt.drawLimit && sources.length < need; wi++) {
+              if (curSt.wall[wi].id === tid) sources.push({ arr: curSt.wall, idx: wi });
+            }
+            for (let s = 1; s < 4 && sources.length < need; s++) {
+              const h = curSt.players[s].hand;
+              for (let hi = 0; hi < h.length && sources.length < need; hi++) {
+                if (h[hi].id === tid) sources.push({ arr: h, idx: hi });
+              }
+            }
+            if (sources.length < need) return false;
+            const swapOutIndices: number[] = [];
+            for (let hi = 0; hi < p0.hand.length && swapOutIndices.length < need; hi++) {
+              const id = p0.hand[hi].id;
+              if (id !== tid && !chosenIds.includes(id)) {
+                swapOutIndices.push(hi);
+              }
+            }
+            if (swapOutIndices.length < need) return false;
+            for (let k = 0; k < need; k++) {
+              const src = sources[k];
+              const hIdx = swapOutIndices[k];
+              const tmp = p0.hand[hIdx];
+              p0.hand[hIdx] = src.arr[src.idx];
+              src.arr[src.idx] = tmp;
+            }
+            return true;
+          };
+          // Prefer tile IDs including Red 5m (id 4) and East wind (id 27) for rich visual verification
+          const preferred = [4, 27, 31, 0, 13, 22];
+          for (const tid of preferred) {
+            if (chosenIds.length >= targetCount) break;
+            if (tryCollectTileId(tid)) chosenIds.push(tid);
+          }
+          if (chosenIds.length < targetCount) return false;
+          p0.hand.sort((a, b) => a.id - b.id || Number(b.isRed) - Number(a.isRed) || a.uid - b.uid);
+          p0.drawnTile = p0.hand[p0.hand.length - 1] ?? null;
+          const freshLegal = eng.getSelfLegalActions(0);
+          // Mutate existing legal object in place so the awaiting GameEngine loop sees updated ankans
+          Object.assign(existingPrompt.legal, freshLegal);
+          const nextPrompt: HumanPromptPayload = {
+            type: 'self',
+            seat: 0,
+            legal: existingPrompt.legal,
+          };
+          activePromptRef.current = nextPrompt;
+          setActivePrompt({ type: 'self', seat: 0, legal: { ...freshLegal } });
+          setSubChoices(null);
+          sceneRef.current?.syncState(curSt, { prompt: 'self' });
+          syncInteractionTo3D();
+          setRenderTick((t) => t + 1);
+          return freshLegal.ankans.length >= targetCount;
         },
         clear: () => {
           resetAllVfx();
@@ -1821,6 +1890,25 @@ export default function App() {
           sceneRef.current?.setHighlightTileId(t.id);
           handle3DTileHover(t);
           syncInteractionTo3D();
+        } else if ((ev.key === 'k' || ev.key === 'K') && !riichiSelectRef.current) {
+          if (prompt.legal.ankans.length === 1) {
+            ev.preventDefault();
+            resolveHumanPrompt({ type: 'ankan', tileId: prompt.legal.ankans[0] });
+          } else if (prompt.legal.ankans.length > 1) {
+            ev.preventDefault();
+            const candidates = prompt.legal.ankans.map((tid) => {
+              const raw = st.players[0].hand.filter((t) => t.id === tid);
+              const normal = raw.filter((t) => !t.isRed);
+              const red = raw.filter((t) => t.isRed);
+              return red.length > 0 && normal.length >= 2
+                ? [normal[0], ...red, ...normal.slice(1)]
+                : raw;
+            });
+            setSubChoices({ type: 'ankan', candidates });
+          } else if (prompt.legal.kakans.length === 1) {
+            ev.preventDefault();
+            resolveHumanPrompt({ type: 'kakan', tileId: prompt.legal.kakans[0] });
+          }
         } else if (ev.key === 'Enter' && focusedIndexRef.current >= 0) {
           ev.preventDefault();
           const idx = focusedIndexRef.current;
@@ -1843,6 +1931,7 @@ export default function App() {
     cycleCamera,
     handle3DTileClick,
     handle3DTileHover,
+    resolveHumanPrompt,
     roundResultModal,
     showStats,
     startNewGame,

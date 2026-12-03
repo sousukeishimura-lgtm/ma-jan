@@ -121,6 +121,13 @@ export function projectRoundResultForSeat(
         yakuList: w.score.yakuList.map((y) => ({ ...y })),
         payment: { ...w.score.payment },
       },
+      paoLiability: w.paoLiability
+        ? {
+            seat: toRelativeSeat(w.paoLiability.seat, viewerSeat),
+            yakuNames: w.paoLiability.yakuNames.slice(),
+            isFullLiability: w.paoLiability.isFullLiability,
+          }
+        : undefined,
     }));
     return {
       type: 'win',
@@ -208,6 +215,12 @@ export function projectGameStateForSeat(
       riichiDiscardsSnapshot: p.riichiDiscardsSnapshot,
       firstTurnUninterrupted: p.firstTurnUninterrupted,
       riichiSidewaysPending: p.riichiSidewaysPending,
+      pao: {
+        daisangen:
+          p.pao?.daisangen != null ? toRelativeSeat(p.pao.daisangen, viewerSeat) : null,
+        daisuushi:
+          p.pao?.daisuushi != null ? toRelativeSeat(p.pao.daisuushi, viewerSeat) : null,
+      },
     };
   }
 
@@ -235,7 +248,10 @@ export function projectGameStateForSeat(
     __viewSpace: 'relative',
     viewerSeat: 0,
     seed: 0, // Never leak server RNG seed to clients
-    rules: { ...serverState.rules },
+    rules: {
+      ...serverState.rules,
+      uma: [...serverState.rules.uma] as [number, number, number, number],
+    },
     initialDealer: toRelativeSeat(serverState.initialDealer, viewerSeat),
     roundWind: serverState.roundWind,
     roundNumber: serverState.roundNumber,

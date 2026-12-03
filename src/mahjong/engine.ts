@@ -1,5 +1,7 @@
 import {
   type GameState,
+  type PaoLiability,
+  type Player,
   type RoundResult,
   type RoundWinner,
   type Tile,
@@ -21,7 +23,13 @@ import {
   startNewRound,
   toCounts,
 } from './rules.ts';
-import { type ScoreResult, type YakuContext, evaluateBestScore } from './scoring.ts';
+import {
+  type ScoreResult,
+  type YakuContext,
+  calcPayment,
+  ceil100,
+  evaluateBestScore,
+} from './scoring.ts';
 import {
   type ClaimAction,
   type ClaimOptions,
@@ -244,6 +252,22 @@ export class GameEngine {
     const rem = getRemainingDraws(st);
     const isDealer = seat === st.dealer;
 
+    // M-League: Delayed Kan Dora (from Minkan/Kakan) becomes active immediately upon 嶺上開花 (Rinshan Tsumo)
+    const includePendingRinshanDora = isTsumo && !!opts.isRinshan && st.pendingKanDora > 0;
+    const baseDoraCount =
+      typeof st.revealedDoraCount === 'number'
+        ? Math.max(1, Math.min(5, st.revealedDoraCount))
+        : Math.max(1, Math.min(5, 1 + st.kanCount));
+    const effectiveDoraCount = includePendingRinshanDora
+      ? Math.min(5, baseDoraCount + st.pendingKanDora)
+      : baseDoraCount;
+    const doraIndicators = includePendingRinshanDora
+      ? st.deadWall.slice(4, 4 + effectiveDoraCount)
+      : getDoraIndicators(st);
+    const uraDoraIndicators = includePendingRinshanDora
+      ? st.deadWall.slice(9, 9 + effectiveDoraCount)
+      : getUraDoraIndicators(st);
+
     return {
       isTsumo,
       isDealer,
@@ -260,8 +284,8 @@ export class GameEngine {
         isTsumo && !isDealer && p.discards.length === 0 && !st.anyCallOccurred && p.melds.length === 0,
       seatWindTileId: getSeatWindTileId(st, seat),
       roundWindTileId: getRoundWindTileId(st),
-      doraIndicators: getDoraIndicators(st),
-      uraDoraIndicators: getUraDoraIndicators(st),
+      doraIndicators,
+      uraDoraIndicators,
       honba: st.honba,
       riichiSticks: st.riichiSticks,
       receivesBonus: opts.receivesBonus !== false,
@@ -662,20 +686,137 @@ export class GameEngine {
     return results;
   }
 
+  private resolveRonWinnersByRules(ronSeats: number[], loserSeat: number): number[] {
+    const sorted = ronSeats
+      .slice()
+      .sort((a, b) => ((a - loserSeat + 4) % 4) - ((b - loserSeat + 4) % 4));
+    if (this.state.rules.headBump !== false && sorted.length > 1) {
+      return [sorted[0]];
+    }
+    return sorted;
+  }
+
+  private updatePaoOnOpenCall(cPlayer: Player, calledTileId: number, fromSeat: number): void {
+    if (this.state.rules.pao === false) return;
+    if (calledTileId >= 31 && calledTileId <= 33 && cPlayer.pao.daisangen === null) {
+      const dragonIds = new Set<number>();
+      for (const m of cPlayer.melds) {
+        if (m.type !== 'chi' && m.tiles.length > 0) {
+          const mid = m.tiles[0].id;
+          if (mid >= 31 && mid <= 33) dragonIds.add(mid);
+        }
+      }
+      if (dragonIds.size === 3) {
+        cPlayer.pao.daisangen = fromSeat;
+      }
+    } else if (calledTileId >= 27 && calledTileId <= 30 && cPlayer.pao.daisuushi === null) {
+      const windIds = new Set<number>();
+      for (const m of cPlayer.melds) {
+        if (m.type !== 'chi' && m.tiles.length > 0) {
+          const mid = m.tiles[0].id;
+          if (mid >= 27 && mid <= 30) windIds.add(mid);
+        }
+      }
+      if (windIds.size === 4) {
+        cPlayer.pao.daisuushi = fromSeat;
+      }
+    }
+  }
+
+  private resolvePaoBreakdown(
+    winner: Player,
+    scoreRes: ScoreResult,
+  ): {
+    paoEntries: Array<{ seat: number; yakuName: string; basePoints: number }>;
+    nonPaoBasePoints: number;
+  } {
+    if (this.state.rules.pao === false || !scoreRes.isYakuman) {
+      return { paoEntries: [], nonPaoBasePoints: scoreRes.basePoints };
+    }
+    const allowMulti = this.state.rules.multiYakuman !== false;
+    const paoEntries: Array<{ seat: number; yakuName: string; basePoints: number }> = [];
+    const matchedYaku: Array<{ seat: number; yakuName: string }> = [];
+
+    for (const y of scoreRes.yakuList) {
+      if (y.name === '大三元' && winner.pao.daisangen !== null) {
+        matchedYaku.push({ seat: winner.pao.daisangen, yakuName: '大三元' });
+      } else if (y.name === '大四喜' && winner.pao.daisuushi !== null) {
+        matchedYaku.push({ seat: winner.pao.daisuushi, yakuName: '大四喜' });
+      }
+    }
+
+    if (matchedYaku.length === 0) {
+      return { paoEntries: [], nonPaoBasePoints: scoreRes.basePoints };
+    }
+
+    if (!allowMulti) {
+      // Single yakuman cap: first matched Pao yakuman covers the single 8000 base
+      paoEntries.push({
+        seat: matchedYaku[0].seat,
+        yakuName: matchedYaku[0].yakuName,
+        basePoints: scoreRes.basePoints,
+      });
+      return { paoEntries, nonPaoBasePoints: 0 };
+    }
+
+    const unitBase = 8000;
+    let paoBaseTotal = 0;
+    for (const m of matchedYaku) {
+      paoEntries.push({ seat: m.seat, yakuName: m.yakuName, basePoints: unitBase });
+      paoBaseTotal += unitBase;
+    }
+    return {
+      paoEntries,
+      nonPaoBasePoints: Math.max(0, scoreRes.basePoints - paoBaseTotal),
+    };
+  }
+
   applyTsumoWin(winnerSeat: number, scoreRes: ScoreResult): RoundResult {
     const st = this.state;
     const beforeScores = st.players.map((p) => p.score);
     const winner = st.players[winnerSeat];
     const pay = scoreRes.payment;
+    const isDealer = winnerSeat === st.dealer;
 
-    for (let s = 0; s < 4; s++) {
-      if (s === winnerSeat) continue;
-      const delta = s === st.dealer ? pay.fromDealer : pay.fromNonDealer;
-      st.players[s].score -= delta;
-      winner.score += delta;
+    const { paoEntries, nonPaoBasePoints } = this.resolvePaoBreakdown(winner, scoreRes);
+    let paoLiability: PaoLiability | undefined;
+
+    if (paoEntries.length > 0) {
+      // M-League Pao on Tsumo: responsible seat pays full yakuman value + all honba (300 * honba)
+      const honbaBonus = st.honba * 300;
+      for (let i = 0; i < paoEntries.length; i++) {
+        const entry = paoEntries[i];
+        const fullAmount = ceil100(entry.basePoints * (isDealer ? 6 : 4)) + (i === 0 ? honbaBonus : 0);
+        st.players[entry.seat].score -= fullAmount;
+        winner.score += fullAmount;
+      }
+      // If compound yakuman includes a non-Pao yakuman (e.g., 字一色 stacked with 大三元), split non-Pao normally
+      if (nonPaoBasePoints > 0) {
+        const nonPaoPay = calcPayment(nonPaoBasePoints, isDealer, true, 0, 0, false);
+        for (let s = 0; s < 4; s++) {
+          if (s === winnerSeat) continue;
+          const delta = s === st.dealer ? nonPaoPay.fromDealer : nonPaoPay.fromNonDealer;
+          st.players[s].score -= delta;
+          winner.score += delta;
+        }
+      }
+      winner.score += pay.riichiBonus;
+      st.riichiSticks = 0;
+      paoLiability = {
+        seat: paoEntries[0].seat,
+        yakuNames: paoEntries.map((e) => e.yakuName),
+        isFullLiability: true,
+      };
+    } else {
+      for (let s = 0; s < 4; s++) {
+        if (s === winnerSeat) continue;
+        const delta = s === st.dealer ? pay.fromDealer : pay.fromNonDealer;
+        st.players[s].score -= delta;
+        winner.score += delta;
+      }
+      winner.score += pay.riichiBonus;
+      st.riichiSticks = 0;
     }
-    winner.score += pay.riichiBonus;
-    st.riichiSticks = 0;
 
     return {
       type: 'win',
@@ -688,6 +829,7 @@ export class GameEngine {
           melds: winner.melds.slice(),
           winTile: winner.drawnTile,
           score: scoreRes,
+          paoLiability,
         },
       ],
       loserSeat: -1,
@@ -704,17 +846,16 @@ export class GameEngine {
   ): RoundResult {
     const st = this.state;
     const beforeScores = st.players.map((p) => p.score);
-    ronSeats.sort(
-      (a, b) => ((a - loserSeat + 4) % 4) - ((b - loserSeat + 4) % 4),
-    );
+    const effectiveRonSeats = this.resolveRonWinnersByRules(ronSeats, loserSeat);
 
     const winners: RoundWinner[] = [];
     let dealerWon = false;
 
-    for (let i = 0; i < ronSeats.length; i++) {
-      const wSeat = ronSeats[i];
+    for (let i = 0; i < effectiveRonSeats.length; i++) {
+      const wSeat = effectiveRonSeats[i];
       const receivesBonus = i === 0;
       const wp = st.players[wSeat];
+      const isDealer = wSeat === st.dealer;
       const testHand = wp.hand.concat([winTile]);
       const ctx = this.buildWinContext(wSeat, {
         isTsumo: false,
@@ -724,8 +865,46 @@ export class GameEngine {
       const scoreRes = evaluateBestScore(testHand, wp.melds, winTile, ctx);
       if (!scoreRes) continue;
 
-      st.players[loserSeat].score -= scoreRes.payment.fromDiscard;
-      wp.score += scoreRes.payment.fromDiscard + scoreRes.payment.riichiBonus;
+      const { paoEntries, nonPaoBasePoints } = this.resolvePaoBreakdown(wp, scoreRes);
+      let paoLiability: PaoLiability | undefined;
+
+      if (paoEntries.length > 0) {
+        // M-League Pao on Ron: split 50/50 between discarder and Pao seat (if distinct); honba paid by discarder
+        const honbaBonus = receivesBonus ? st.honba * 300 : 0;
+        let loserPays = honbaBonus;
+        let totalFromPlayers = honbaBonus;
+
+        for (const entry of paoEntries) {
+          const paoRaw = ceil100(entry.basePoints * (isDealer ? 6 : 4));
+          if (entry.seat === loserSeat) {
+            loserPays += paoRaw;
+            totalFromPlayers += paoRaw;
+          } else {
+            const half = paoRaw / 2;
+            loserPays += half;
+            st.players[entry.seat].score -= half;
+            totalFromPlayers += paoRaw;
+          }
+        }
+        if (nonPaoBasePoints > 0) {
+          const nonPaoRaw = ceil100(nonPaoBasePoints * (isDealer ? 6 : 4));
+          loserPays += nonPaoRaw;
+          totalFromPlayers += nonPaoRaw;
+        }
+        st.players[loserSeat].score -= loserPays;
+        wp.score += totalFromPlayers + scoreRes.payment.riichiBonus;
+
+        const firstPao = paoEntries[0];
+        paoLiability = {
+          seat: firstPao.seat,
+          yakuNames: paoEntries.map((e) => e.yakuName),
+          isFullLiability: firstPao.seat === loserSeat,
+        };
+      } else {
+        st.players[loserSeat].score -= scoreRes.payment.fromDiscard;
+        wp.score += scoreRes.payment.fromDiscard + scoreRes.payment.riichiBonus;
+      }
+
       if (receivesBonus) {
         st.riichiSticks = 0;
       }
@@ -738,6 +917,7 @@ export class GameEngine {
         melds: wp.melds.slice(),
         winTile,
         score: scoreRes,
+        paoLiability,
       });
     }
 
@@ -983,6 +1163,11 @@ export class GameEngine {
         }
 
         if (action.type === 'tsumo' && legal.canTsumo && legal.tsumoScore) {
+          // Reveal pending delayed Kan Dora upon 嶺上開花 (Rinshan Tsumo) so HUD/result reflects active Kan Dora
+          if (st.isRinshan && st.pendingKanDora > 0) {
+            st.revealedDoraCount = Math.min(5, st.revealedDoraCount + st.pendingKanDora);
+            st.pendingKanDora = 0;
+          }
           await this.emitVisualEvent(sid, { type: 'call_banner', label: 'ツモ', seat });
           if (!this.isActive(sid)) return null;
           roundResult = this.applyTsumoWin(seat, legal.tsumoScore);
@@ -1008,7 +1193,7 @@ export class GameEngine {
               isAnkan: true,
             };
             st.phase = 'ANKAN_CHANKAN_CHECK';
-            await this.emitVisualEvent(sid, { type: 'call_banner', label: 'カン', seat });
+            await this.emitVisualEvent(sid, { type: 'call_banner', label: '暗槓', seat });
             if (!this.isActive(sid)) return null;
             continue;
           }
@@ -1020,7 +1205,7 @@ export class GameEngine {
             st.pendingKan = { type: 'kakan', seat, tileId: action.tileId, tile: addTile };
             st.lastDiscard = { seat, tile: addTile, isRiichiDeclare: false, isKakan: true };
             st.phase = 'CHANKAN_CHECK';
-            await this.emitVisualEvent(sid, { type: 'call_banner', label: 'カン', seat });
+            await this.emitVisualEvent(sid, { type: 'call_banner', label: '加槓', seat });
             if (!this.isActive(sid)) return null;
             continue;
           }
@@ -1120,9 +1305,10 @@ export class GameEngine {
         const claimResponses = await this.collectClaimResponses(sid, kSeat, kTile, kind);
         if (!claimResponses || !this.isActive(sid)) return null;
 
-        const chankanRons = claimResponses
+        const rawChankanRons = claimResponses
           .filter((c) => c.resp.type === 'ron' && c.opts.canRon)
           .map((c) => c.seat);
+        const chankanRons = this.resolveRonWinnersByRules(rawChankanRons, kSeat);
 
         if (chankanRons.length > 0) {
           // Remove the contested kan tile from the declarer's hand without committing a meld
@@ -1148,7 +1334,14 @@ export class GameEngine {
           if (pending) {
             const kPlayer = st.players[pending.seat];
             if (pending.type === 'ankan') {
-              const kanTiles = kPlayer.hand.filter((t) => t.id === pending.tileId);
+              const rawKanTiles = kPlayer.hand.filter((t) => t.id === pending.tileId);
+              // Place any Red 5 in an inner face-up slot (index 1 or 2) since indices 0 & 3 are face-down
+              const normalTiles = rawKanTiles.filter((t) => !t.isRed);
+              const redTiles = rawKanTiles.filter((t) => t.isRed);
+              const kanTiles =
+                redTiles.length > 0 && normalTiles.length >= 2
+                  ? [normalTiles[0], ...redTiles, ...normalTiles.slice(1)]
+                  : rawKanTiles;
               kPlayer.hand = sortTiles(kPlayer.hand.filter((t) => t.id !== pending.tileId));
               kPlayer.drawnTile = null;
               kPlayer.melds.push({
@@ -1199,9 +1392,10 @@ export class GameEngine {
         const claimResponses = await this.collectClaimResponses(sid, dSeat, dTile, 'discard');
         if (!claimResponses || !this.isActive(sid)) return null;
 
-        const ronSeats = claimResponses
+        const rawRonSeats = claimResponses
           .filter((c) => c.resp.type === 'ron' && c.opts.canRon)
           .map((c) => c.seat);
+        const ronSeats = this.resolveRonWinnersByRules(rawRonSeats, dSeat);
 
         if (ronSeats.length > 0) {
           await this.emitVisualEvent(sid, {
@@ -1296,6 +1490,9 @@ export class GameEngine {
             calledTile: dTile,
             from: dSeat,
           });
+          if (cType === 'pon' || cType === 'minkan') {
+            this.updatePaoOnOpenCall(cPlayer, dTile.id, dSeat);
+          }
           discarder.discards[dIndex].calledBy = cSeat;
           if (wasSideways) {
             discarder.riichiSidewaysPending = true;

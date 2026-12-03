@@ -249,7 +249,15 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
                   <strong>チー：</strong>自分の左隣（上家）の捨て牌で連番（例：3・4に5など）を作れます。
                 </li>
                 <li>
-                  <strong>注意：</strong>ポン・チーをすると手が早く進みますが、<strong>リーチや門前限定の役が使えなくなります</strong>。役牌やタンヤオ等が付くときに鳴くのがコツです。
+                  <strong>暗槓（あんかん）：</strong>
+                  自分の手牌に同じ牌が4枚揃ったときに宣言できます。<strong>門前（リーチ可能）を維持したまま</strong>即座に新ドラ（槓ドラ）が1枚増え、嶺上牌を1枚補充します。リーチ中でも待ちや面子構成が変わらない牌なら暗槓できます。
+                </li>
+                <li>
+                  <strong>明槓・加槓：</strong>
+                  他家の捨て牌に同じ牌3枚を合わせる「明槓」や、ポン済みの3枚組に4枚目を加える「加槓」でもドラを増やせます（こちらは門前が崩れます）。
+                </li>
+                <li>
+                  <strong>注意：</strong>ポン・チー・明槓をすると手が早く進みますが、<strong>リーチや門前限定の役が使えなくなります</strong>。役牌やタンヤオ等が付くときに鳴くのがコツです。
                 </li>
               </ul>
             </section>
@@ -276,6 +284,34 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
               <p className="text-xs sm:text-sm text-slate-200">
                 ドラ1枚ごとに点数が+1翻増えますが、<strong>ドラだけではアガれません</strong>（リーチ・役牌・タンヤオ等の「役」が最低1つ必要）。また、自分の待ち牌を過去に捨てていると<strong>フリテン</strong>となりロンできません（ツモは可能）。
               </p>
+            </section>
+
+            <section className="rounded-md border border-[#d4ad58]/30 bg-[#101c18] p-4">
+              <h3 className="text-base font-bold text-[#f2cc6c] mb-2">
+                5. Mリーグ公式ルール採用仕様
+              </h3>
+              <ul className="space-y-1.5 text-xs sm:text-sm text-slate-200 list-disc pl-5">
+                <li>
+                  <strong>半荘・順位点：</strong>
+                  東南二風・25,000点持ち30,000点返し（1位 +45.0 / 2位 +5.0 / 3位 -15.0 / 4位 -35.0、同点は起家優先）。
+                </li>
+                <li>
+                  <strong>対局進行：</strong>
+                  トビ終了なし・途中流局なし（5回目のカン不可）・オーラス親の上がりやめ／聴牌やめなし。最終局流局時の供託は1位総取り。
+                </li>
+                <li>
+                  <strong>発声・副露・聴牌：</strong>
+                  頭ハネ（ロン &gt; ポン・カン &gt; チー）、喰い替え禁止、3種フリテン（現物・同巡内・リーチ後）、純カラ（自分の手牌・副露で4枚使い切り）はノーテン扱い。
+                </li>
+                <li>
+                  <strong>槓ドラ・カン制限：</strong>
+                  赤ドラ3枚（5萬・5筒・5索各1枚）。暗槓は即めくり、明槓・加槓は打牌完了後めくり（嶺上開花時はツモ時点で有効）。リーチ後の送り槓・待ち変化暗槓および海底牌のカンは不可。
+                </li>
+                <li>
+                  <strong>点数・役満・パオ：</strong>
+                  切り上げ満貫あり・平和ツモあり・連風牌の雀頭は2符・数え役満なし（三倍満上限）・単体ダブル役満なし（異なる役満の複合あり）・大三元／大四喜のパオ（責任払い）あり。
+                </li>
+              </ul>
             </section>
           </>
         )}
@@ -346,6 +382,12 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
                   <tr className="border-b border-white/10">
                     <td className="py-2 font-bold text-white">? キー / ルール・役ボタン</td>
                     <td className="py-2 text-slate-300">いつでもこのルール・役一覧ガイドを開閉</td>
+                  </tr>
+                  <tr className="border-b border-white/10">
+                    <td className="py-2 font-bold text-white">K キー</td>
+                    <td className="py-2 text-slate-300">
+                      手番中に暗槓（複数候補時は選択パネル表示）または加槓を実行
+                    </td>
                   </tr>
                   <tr>
                     <td className="py-2 font-bold text-white">P / Esc · M キー</td>

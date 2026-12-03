@@ -442,7 +442,7 @@ interface PlayingHudProps {
   roundSplash?: { label: string; sub: string } | null;
   activePrompt: HumanPromptPayload | null;
   riichiSelectMode: boolean;
-  subChoices: { type: 'chi' | 'pon'; candidates: Tile[][] } | null;
+  subChoices: { type: 'chi' | 'pon' | 'ankan'; candidates: Tile[][] } | null;
   cameraPreset: CameraPreset;
   muted: boolean;
   assistEnabled: boolean;
@@ -458,7 +458,7 @@ interface PlayingHudProps {
   onToggleScoreDisplayMode?: () => void;
   onResolvePrompt: (action: SelfAction | ClaimAction) => void;
   onToggleRiichiSelect: (val: boolean) => void;
-  onSetSubChoices: (val: { type: 'chi' | 'pon'; candidates: Tile[][] } | null) => void;
+  onSetSubChoices: (val: { type: 'chi' | 'pon' | 'ankan'; candidates: Tile[][] } | null) => void;
   onCycleCamera: () => void;
   onToggleMute: () => void;
   onOpenRules: () => void;
@@ -498,11 +498,17 @@ function getPromptAssistMessage(
     if (riichiSelectMode) {
       return 'リーチ宣言：捨てる牌を1枚選んでください（以降、手牌は変えられません）';
     }
+    if (prompt.legal.riichiDiscards.length > 0 && prompt.legal.ankans.length > 0) {
+      return 'リーチまたは暗槓（あんかん）が可能！暗槓は門前（リーチ可）のまま新ドラを増やして1枚補充できます';
+    }
     if (prompt.legal.riichiDiscards.length > 0) {
       return 'リーチ可能！「リーチ」を押して宣言牌を選ぶと1,000点供託してリーチできます';
     }
-    if (prompt.legal.ankans.length > 0 || prompt.legal.kakans.length > 0) {
-      return '同じ牌4枚の「カン」ができます（ドラが増えて1枚補充されます）';
+    if (prompt.legal.ankans.length > 0) {
+      return '暗槓（あんかん）可能！門前（リーチ可）のまま同じ牌4枚を伏せて新ドラを増やし、嶺上牌を1枚補充できます';
+    }
+    if (prompt.legal.kakans.length > 0) {
+      return '加槓（かかん）可能！ポン済みの牌に4枚目を加えて新ドラを増やし、嶺上牌を1枚補充できます';
     }
     return '';
   }
@@ -645,7 +651,10 @@ const SeatBadge: React.FC<SeatBadgeProps> = ({
 interface CircularActionButtonProps {
   label: string;
   subLabel?: string;
-  variant: 'win' | 'riichi' | 'call' | 'cancel' | 'pass';
+  variant: 'win' | 'riichi' | 'call' | 'ankan' | 'cancel' | 'pass';
+  previewTile?: Tile;
+  ariaLabel?: string;
+  testId?: string;
   onClick: () => void;
 }
 
@@ -653,6 +662,9 @@ const CircularActionButton: React.FC<CircularActionButtonProps> = ({
   label,
   subLabel,
   variant,
+  previewTile,
+  ariaLabel,
+  testId,
   onClick,
 }) => {
   const sizeClass =
@@ -667,11 +679,13 @@ const CircularActionButton: React.FC<CircularActionButtonProps> = ({
       ? 'bg-gradient-to-b from-[#b02026] to-[#680e14] border-2 border-[#f4cf6a] ring-2 ring-[#f4cf6a]/30 ring-inset text-[#fff9ea] shadow-[0_8px_24px_rgba(153,27,27,0.58)] hover:brightness-110'
       : variant === 'riichi'
         ? 'bg-gradient-to-b from-[#f3ce6b] to-[#b88627] border-2 border-[#fff0be] ring-2 ring-[#0b1611]/25 ring-inset text-[#0a1611] shadow-[0_8px_22px_rgba(229,184,75,0.42)] hover:brightness-105'
-        : variant === 'call'
-          ? 'bg-gradient-to-b from-[#176148] to-[#0b3325] border-2 border-[#d9b25a] ring-1 ring-[#f2cc6c]/30 ring-inset text-[#f6efe0] shadow-[0_8px_20px_rgba(0,0,0,0.58)] hover:brightness-115'
-          : variant === 'cancel'
-            ? 'bg-gradient-to-b from-[#204537] to-[#0f241c] border-2 border-[#d9b25a]/75 text-[#f6efe0] shadow-[0_8px_18px_rgba(0,0,0,0.52)] hover:brightness-115'
-            : 'bg-[#0b100e]/94 border border-white/35 text-slate-200 shadow-[0_6px_16px_rgba(0,0,0,0.52)] hover:border-[#d9b25a]/70 hover:text-white';
+        : variant === 'ankan'
+          ? 'bg-gradient-to-b from-[#174a5d] to-[#0a2330] border-2 border-[#f2cc6c] ring-2 ring-[#f2cc6c]/30 ring-inset text-[#fdf5df] shadow-[0_8px_22px_rgba(7,24,36,0.68)] hover:brightness-115'
+          : variant === 'call'
+            ? 'bg-gradient-to-b from-[#176148] to-[#0b3325] border-2 border-[#d9b25a] ring-1 ring-[#f2cc6c]/30 ring-inset text-[#f6efe0] shadow-[0_8px_20px_rgba(0,0,0,0.58)] hover:brightness-115'
+            : variant === 'cancel'
+              ? 'bg-gradient-to-b from-[#204537] to-[#0f241c] border-2 border-[#d9b25a]/75 text-[#f6efe0] shadow-[0_8px_18px_rgba(0,0,0,0.52)] hover:brightness-115'
+              : 'bg-[#0b100e]/94 border border-white/35 text-slate-200 shadow-[0_6px_16px_rgba(0,0,0,0.52)] hover:border-[#d9b25a]/70 hover:text-white';
 
   const textSize =
     variant === 'pass'
@@ -683,12 +697,22 @@ const CircularActionButton: React.FC<CircularActionButtonProps> = ({
   return (
     <button
       type="button"
+      data-testid={testId}
+      aria-label={ariaLabel ?? (subLabel ? `${label}（${subLabel}）` : label)}
       onClick={(e) => {
         e.currentTarget.blur();
         onClick();
       }}
-      className={`${sizeClass} ${toneClass} rounded-full flex flex-col items-center justify-center leading-tight cursor-pointer transition-transform hover:scale-105 active:scale-95 select-none shrink-0`}
+      className={`relative ${sizeClass} ${toneClass} rounded-full flex flex-col items-center justify-center leading-tight cursor-pointer transition-transform hover:scale-105 active:scale-95 select-none shrink-0`}
     >
+      {previewTile && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-2.5 -left-1.5 rounded-[3px] border border-[#f2cc6c]/80 bg-[#081310] p-[1px] shadow-[0_4px_10px_rgba(0,0,0,0.65)]"
+        >
+          <TileSvg tile={previewTile} className="w-[18px] h-[25px]" />
+        </span>
+      )}
       <span className={`font-serif-jp font-extrabold tracking-wider ${textSize}`}>{label}</span>
       {subLabel && (
         <span className="text-[10px] font-sans font-bold opacity-90 -mt-0.5">{subLabel}</span>
@@ -781,17 +805,22 @@ const TheatricalCutIn: React.FC<{ event: CutInEvent }> = ({ event }) => {
   } as React.CSSProperties;
 
   if (isCall) {
+    const isAnkan = event.label === '暗槓';
     return (
       <div
         key={event.id}
         data-testid="theatrical-cutin"
-        data-cutin-kind="call"
+        data-cutin-kind={isAnkan ? 'ankan' : 'call'}
         className="fixed inset-x-0 top-[41%] -translate-y-1/2 z-30 pointer-events-none flex justify-center px-4"
         aria-live="polite"
       >
         <div
           style={bandStyle}
-          className="animate-cutin-band relative overflow-hidden w-full max-w-[440px] py-3 px-9 text-center border-y border-[#e3be68]/85 bg-gradient-to-r from-transparent via-[#09110d]/95 to-transparent shadow-[0_14px_40px_rgba(0,0,0,0.65)]"
+          className={`animate-cutin-band relative overflow-hidden w-full max-w-[440px] py-3 px-9 text-center border-y shadow-[0_14px_40px_rgba(0,0,0,0.65)] ${
+            isAnkan
+              ? 'border-[#f2cf78]/90 bg-gradient-to-r from-transparent via-[#091822]/96 to-transparent'
+              : 'border-[#e3be68]/85 bg-gradient-to-r from-transparent via-[#09110d]/95 to-transparent'
+          }`}
         >
           <svg
             viewBox="0 0 440 100"
@@ -801,7 +830,7 @@ const TheatricalCutIn: React.FC<{ event: CutInEvent }> = ({ event }) => {
           >
             <path
               d="M28 54 C120 32, 240 30, 396 46 L386 72 C260 80, 125 80, 44 68 Z"
-              fill="#050a07"
+              fill={isAnkan ? '#06121a' : '#050a07'}
               opacity="0.82"
             />
             {/* Gold hairline rails + corner brackets */}
@@ -841,11 +870,13 @@ const TheatricalCutIn: React.FC<{ event: CutInEvent }> = ({ event }) => {
             </span>
             <span
               aria-hidden="true"
-              className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded-[2px] border border-[#e3be68]/75 bg-[#2a200c]/95 font-serif-jp text-[10px] font-bold leading-none text-[#f8e1a0] ${
-                !event.reducedMotion ? 'animate-seal-slam' : ''
-              }`}
+              className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded-[2px] border font-serif-jp text-[10px] font-bold leading-none ${
+                isAnkan
+                  ? 'border-[#7fd0ea]/80 bg-[#0d2a38]/95 text-[#d7f5ff]'
+                  : 'border-[#e3be68]/75 bg-[#2a200c]/95 text-[#f8e1a0]'
+              } ${!event.reducedMotion ? 'animate-seal-slam' : ''}`}
             >
-              副露
+              {isAnkan ? '門前' : '副露'}
             </span>
           </div>
         </div>
@@ -1761,22 +1792,59 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
           )}
 
           {subChoices && (
-            <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-2 px-3 py-2 rounded-md border border-[#e5b84b] bg-[#091611]/96 shadow-[0_12px_28px_rgba(0,0,0,0.68)]">
+            <div
+              data-testid="sub-choices-picker"
+              className="pointer-events-auto flex flex-wrap items-center justify-end gap-2 px-3 py-2 rounded-md border border-[#e5b84b] bg-[#091611]/96 shadow-[0_12px_28px_rgba(0,0,0,0.68)]"
+            >
               <span className="text-xs font-semibold text-[#f5e3af]">
-                {subChoices.type === 'chi' ? 'チー' : 'ポン'}の組み合わせ:
+                {subChoices.type === 'chi'
+                  ? 'チーの組み合わせ:'
+                  : subChoices.type === 'pon'
+                    ? 'ポンの組み合わせ:'
+                    : '暗槓する牌を選択:'}
               </span>
-              {subChoices.candidates.map((tiles, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => onResolvePrompt({ type: subChoices.type, tiles })}
-                  className="inline-flex items-center gap-0.5 px-2 py-1 rounded bg-[#183b2e] hover:bg-[#235442] border border-white/25 hover:border-[#e5b84b] cursor-pointer transition-colors"
-                >
-                  {tiles.map((t) => (
-                    <TileSvg key={t.uid} tile={t} className="w-[22px] h-[31px]" />
-                  ))}
-                </button>
-              ))}
+              {subChoices.candidates.map((tiles, idx) => {
+                const isAnkanChoice = subChoices.type === 'ankan';
+                const ankanTid = tiles[0]?.id ?? 0;
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    aria-label={
+                      isAnkanChoice ? `暗槓（${idToLabel(ankanTid)}）` : undefined
+                    }
+                    onClick={() => {
+                      if (subChoices.type === 'ankan') {
+                        onResolvePrompt({ type: 'ankan', tileId: ankanTid });
+                      } else {
+                        onResolvePrompt({ type: subChoices.type, tiles });
+                      }
+                    }}
+                    className={`inline-flex items-center gap-0.5 px-2 py-1 rounded border border-white/25 hover:border-[#e5b84b] cursor-pointer transition-colors ${
+                      isAnkanChoice
+                        ? 'bg-[#103242] hover:bg-[#194c63]'
+                        : 'bg-[#183b2e] hover:bg-[#235442]'
+                    }`}
+                  >
+                    {tiles.map((t, ti) => (
+                      <TileSvg
+                        key={t.uid}
+                        tile={t}
+                        faceDown={isAnkanChoice && (ti === 0 || ti === 3)}
+                        className="w-[22px] h-[31px]"
+                      />
+                    ))}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                aria-label="選択を閉じる"
+                onClick={() => onSetSubChoices(null)}
+                className="px-2 py-1 rounded text-xs font-bold text-slate-300 hover:text-white bg-white/10 hover:bg-white/20 cursor-pointer transition-colors"
+              >
+                ×
+              </button>
             </div>
           )}
 
@@ -1784,25 +1852,75 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
             <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-2.5">
               {activePrompt.type === 'self' && (
                 <>
-                  {activePrompt.legal.ankans.map((tid) => (
-                    <CircularActionButton
-                      key={`ankan-${tid}`}
-                      label="暗槓"
-                      subLabel={idToLabel(tid)}
-                      variant="call"
-                      onClick={() => onResolvePrompt({ type: 'ankan', tileId: tid })}
-                    />
-                  ))}
+                  {!riichiSelectMode && activePrompt.legal.ankans.length === 1 && (() => {
+                    const tid = activePrompt.legal.ankans[0];
+                    const matching = state.players[0].hand.filter((t) => t.id === tid);
+                    const previewTile =
+                      matching.find((t) => t.isRed) ??
+                      matching[0] ?? { uid: -100 - tid, id: tid, isRed: false };
+                    return (
+                      <CircularActionButton
+                        key={`ankan-${tid}`}
+                        testId="btn-ankan"
+                        label="暗槓"
+                        subLabel={idToLabel(tid)}
+                        previewTile={previewTile}
+                        ariaLabel={`暗槓（${idToLabel(tid)}）`}
+                        variant="ankan"
+                        onClick={() => onResolvePrompt({ type: 'ankan', tileId: tid })}
+                      />
+                    );
+                  })()}
 
-                  {activePrompt.legal.kakans.map((tid) => (
+                  {!riichiSelectMode && activePrompt.legal.ankans.length > 1 && (
                     <CircularActionButton
-                      key={`kakan-${tid}`}
-                      label="加槓"
-                      subLabel={idToLabel(tid)}
-                      variant="call"
-                      onClick={() => onResolvePrompt({ type: 'kakan', tileId: tid })}
+                      testId="btn-ankan"
+                      label="暗槓"
+                      subLabel={`${activePrompt.legal.ankans.length}種`}
+                      ariaLabel="暗槓を選択"
+                      variant="ankan"
+                      onClick={() => {
+                        const candidates = activePrompt.legal.ankans.map((tid) => {
+                          const raw = state.players[0].hand.filter((t) => t.id === tid);
+                          const normal = raw.filter((t) => !t.isRed);
+                          const red = raw.filter((t) => t.isRed);
+                          if (red.length > 0 && normal.length >= 2) {
+                            return [normal[0], ...red, ...normal.slice(1)];
+                          }
+                          return raw.length === 4
+                            ? raw
+                            : [0, 1, 2, 3].map((k) => ({
+                                uid: -200 - tid * 4 - k,
+                                id: tid,
+                                isRed: false,
+                              }));
+                        });
+                        onSetSubChoices({ type: 'ankan', candidates });
+                      }}
                     />
-                  ))}
+                  )}
+
+                  {!riichiSelectMode &&
+                    activePrompt.legal.kakans.map((tid) => {
+                      const previewTile =
+                        state.players[0].hand.find((t) => t.id === tid) ?? {
+                          uid: -300 - tid,
+                          id: tid,
+                          isRed: false,
+                        };
+                      return (
+                        <CircularActionButton
+                          key={`kakan-${tid}`}
+                          testId={`btn-kakan-${tid}`}
+                          label="加槓"
+                          subLabel={idToLabel(tid)}
+                          previewTile={previewTile}
+                          ariaLabel={`加槓（${idToLabel(tid)}）`}
+                          variant="call"
+                          onClick={() => onResolvePrompt({ type: 'kakan', tileId: tid })}
+                        />
+                      );
+                    })}
 
                   {activePrompt.legal.riichiDiscards.length > 0 &&
                     (riichiSelectMode ? (

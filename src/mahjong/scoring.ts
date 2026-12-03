@@ -181,7 +181,8 @@ export function evaluateYaku(decomp: WinDecomposition, ctx: YakuContext): YakuRe
   }
 
   if (yakumanList.length > 0) {
-    const mult = ctx.rules?.multiYakuman ? yakumanList.length : 1;
+    const allowMulti = ctx.rules ? ctx.rules.multiYakuman !== false : true;
+    const mult = allowMulti ? yakumanList.length : 1;
     const han = 13 * mult;
     return {
       valid: true,
@@ -482,7 +483,7 @@ export function calcFu(decomp: WinDecomposition, yakuRes: YakuResult, ctx: YakuC
       fu +=
         ctx.rules && typeof ctx.rules.doubleWindPairFu === 'number'
           ? ctx.rules.doubleWindPairFu
-          : 4;
+          : 2;
     } else if (isSeat || isRound) {
       fu += 2;
     }
@@ -507,7 +508,8 @@ export function calcBasePoints(
   yakumanCount = 1,
 ): { base: number; label: string } {
   if (isYakuman) {
-    const mult = rules?.multiYakuman ? Math.max(1, yakumanCount) : 1;
+    const allowMulti = rules ? rules.multiYakuman !== false : true;
+    const mult = allowMulti ? Math.max(1, yakumanCount) : 1;
     const label =
       mult === 1
         ? '役満'
@@ -518,7 +520,7 @@ export function calcBasePoints(
             : `${mult}倍役満`;
     return { base: 8000 * mult, label };
   }
-  if (han >= 13) return { base: 8000, label: '数え役満' };
+  if (han >= 13 && rules?.kazoeYakuman === true) return { base: 8000, label: '数え役満' };
   if (han >= 11) return { base: 6000, label: '三倍満' };
   if (han >= 8) return { base: 4000, label: '倍満' };
   if (han >= 6) return { base: 3000, label: '跳満' };

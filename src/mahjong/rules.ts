@@ -245,6 +245,8 @@ export type GameMode = 'tonpuu' | 'hanchan';
 export interface GameRules {
   mode: GameMode;
   initialScore: number;
+  returnScore: number;
+  uma: [number, number, number, number];
   redFives: boolean;
   kuitan: boolean;
   atozuke: boolean;
@@ -254,8 +256,11 @@ export interface GameRules {
   agariYame: boolean;
   tenpaiYame: boolean;
   multiYakuman: boolean;
+  kazoeYakuman: boolean;
   immediateKanDora: boolean;
   abortiveDraws: boolean;
+  headBump: boolean;
+  pao: boolean;
 }
 
 export type MeldType = 'chi' | 'pon' | 'ankan' | 'minkan' | 'kakan';
@@ -272,6 +277,11 @@ export interface DiscardRecord {
   isTsumogiri: boolean;
   isRiichiDeclare: boolean;
   calledBy: number | null;
+}
+
+export interface PaoState {
+  daisangen: number | null;
+  daisuushi: number | null;
 }
 
 export interface Player {
@@ -291,6 +301,7 @@ export interface Player {
   riichiDiscardsSnapshot: number;
   firstTurnUninterrupted: boolean;
   riichiSidewaysPending: boolean;
+  pao: PaoState;
 }
 
 export interface LastDiscardInfo {
@@ -327,6 +338,12 @@ export type RoundPhase =
   | 'DISCARD_CLAIM_CHECK'
   | 'ROUND_END_CHECK';
 
+export interface PaoLiability {
+  seat: number;
+  yakuNames: string[];
+  isFullLiability: boolean;
+}
+
 export interface RoundWinner {
   seat: number;
   name: string;
@@ -334,6 +351,7 @@ export interface RoundWinner {
   melds: Meld[];
   winTile: Tile | null;
   score: ScoreResult;
+  paoLiability?: PaoLiability;
 }
 
 export type RoundResult =
@@ -403,20 +421,31 @@ export interface CreateGameOptions {
   aiLevel?: number;
 }
 
-export const DEFAULT_RULES: GameRules = {
+/** M-League Official Rules (Mリーグ公式ルール) */
+export const M_LEAGUE_RULES: GameRules = {
   mode: 'hanchan',
   initialScore: 25000,
+  returnScore: 30000,
+  uma: [30, 10, -10, -30],
   redFives: true,
   kuitan: true,
   atozuke: true,
   kiriageMangan: true,
-  doubleWindPairFu: 4,
-  tobi: true,
-  agariYame: true,
-  tenpaiYame: true,
-  multiYakuman: false,
-  immediateKanDora: true,
-  abortiveDraws: true,
+  doubleWindPairFu: 2,
+  tobi: false,
+  agariYame: false,
+  tenpaiYame: false,
+  multiYakuman: true,
+  kazoeYakuman: false,
+  immediateKanDora: false,
+  abortiveDraws: false,
+  headBump: true,
+  pao: true,
+};
+
+export const DEFAULT_RULES: GameRules = {
+  ...M_LEAGUE_RULES,
+  uma: [...M_LEAGUE_RULES.uma] as [number, number, number, number],
 };
 
 export function createPlayer(
@@ -442,11 +471,18 @@ export function createPlayer(
     riichiDiscardsSnapshot: -1,
     firstTurnUninterrupted: true,
     riichiSidewaysPending: false,
+    pao: { daisangen: null, daisuushi: null },
   };
 }
 
 export function createGameState(options: CreateGameOptions = {}): GameState {
-  const rules: GameRules = { ...DEFAULT_RULES, ...(options.rules || {}) };
+  const rules: GameRules = {
+    ...DEFAULT_RULES,
+    ...(options.rules || {}),
+    uma: options.rules?.uma
+      ? ([...options.rules.uma] as [number, number, number, number])
+      : ([...DEFAULT_RULES.uma] as [number, number, number, number]),
+  };
   const seed =
     typeof options.seed === 'number'
       ? options.seed >>> 0
@@ -557,6 +593,7 @@ export function startNewRound(state: GameState): GameState {
     p.riichiDiscardsSnapshot = -1;
     p.firstTurnUninterrupted = true;
     p.riichiSidewaysPending = false;
+    p.pao = { daisangen: null, daisuushi: null };
   }
 
   for (let s2 = 0; s2 < 4; s2++) {
@@ -617,25 +654,50 @@ export function getTotalPoints(state: GameState): number {
 }
 
 export interface RankingEntry {
+  rank: number; // 1..4
   seat: number;
   name: string;
   isHuman: boolean;
   score: number;
   orderFromInitial: number;
+  /** M-League rank bonus (Oka + Uma relative to initialScore: +45 / +5 / -15 / -35) */
+  rankBonus: number;
+  /** Final M-League point total (1,000 pts = 1.0pt, 1-decimal precision) */
+  finalPoints: number;
 }
 
 export function getRankings(state: GameState): RankingEntry[] {
+  const initialScore = state.rules.initialScore ?? 25000;
+  const returnScore = state.rules.returnScore ?? 30000;
+  const uma = state.rules.uma ?? [30, 10, -10, -30];
+  const oka = ((returnScore - initialScore) * 4) / 1000; // +20.0 for 25,000 -> 30,000
+
   const list: RankingEntry[] = state.players.map((p) => ({
+    rank: 1,
     seat: p.seat,
     name: p.name,
     isHuman: p.isHuman,
     score: p.score,
     orderFromInitial: (p.seat - state.initialDealer + 4) % 4,
+    rankBonus: 0,
+    finalPoints: 0,
   }));
   list.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
     return a.orderFromInitial - b.orderFromInitial;
   });
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i];
+    entry.rank = i + 1;
+    const okaBonus = i === 0 ? oka : 0;
+    const umaBonus = uma[i] ?? 0;
+    // Rank bonus relative to initialScore (25,000): 1st +45.0, 2nd +5.0, 3rd -15.0, 4th -35.0
+    const returnDiffPt = (initialScore - returnScore) / 1000;
+    entry.rankBonus = Math.round((returnDiffPt + okaBonus + umaBonus) * 10) / 10;
+    // Final points = (score - returnScore) / 1000 + okaBonus + umaBonus
+    entry.finalPoints =
+      Math.round(((entry.score - returnScore) / 1000 + okaBonus + umaBonus) * 10) / 10;
+  }
   return list;
 }
 

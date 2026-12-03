@@ -148,9 +148,18 @@ const HandAndMeldsRow: React.FC<{
     })}
     {melds.length > 0 && <span className="inline-block w-2.5" aria-hidden="true" />}
     {melds.map((m, mi) => (
-      <div key={mi} className="inline-flex gap-0.5 mr-1 px-1 py-0.5 rounded bg-black/25 border border-white/10">
-        {m.tiles.map((t) => (
-          <TileSvg key={t.uid} tile={t} className={meldTileClass} />
+      <div
+        key={mi}
+        aria-label={m.type === 'ankan' ? '暗槓' : undefined}
+        className="inline-flex gap-0.5 mr-1 px-1 py-0.5 rounded bg-black/25 border border-white/10"
+      >
+        {m.tiles.map((t, ti) => (
+          <TileSvg
+            key={t.uid}
+            tile={t}
+            faceDown={m.type === 'ankan' && (ti === 0 || ti === 3)}
+            className={meldTileClass}
+          />
         ))}
       </div>
     ))}
@@ -277,11 +286,17 @@ export const RoundResultModal: React.FC<RoundResultModalProps> = ({
 
               return (
                 <div key={idx} className="flex flex-col gap-2">
-                  <div className="text-sm font-bold text-white">
-                    {w.name}
+                  <div className="text-sm font-bold text-white flex flex-wrap items-center gap-2">
+                    <span>{w.name}</span>
                     {result.loserSeat >= 0 && (
-                      <span className="ml-2 text-xs font-normal text-slate-300">
+                      <span className="text-xs font-normal text-slate-300">
                         （放銃: {state.players[result.loserSeat].name}）
+                      </span>
+                    )}
+                    {w.paoLiability && state.players[w.paoLiability.seat] && (
+                      <span className="px-2 py-0.5 rounded-[2px] text-[11px] font-bold bg-[#4e1c0e] text-[#ffd7b3] border border-[#f59e0b]/60">
+                        責任払い（パオ）: {state.players[w.paoLiability.seat].name}
+                        {w.paoLiability.isFullLiability ? ' 全額' : ' 折半'}
                       </span>
                     )}
                   </div>
@@ -431,30 +446,48 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         )
       }
     >
+      <div className="mb-3 text-[11px] text-slate-300/90 flex flex-wrap items-center justify-between gap-2">
+        <span>
+          Mリーグ公式ルール（{state.rules.initialScore.toLocaleString()}点持ち・
+          {state.rules.returnScore.toLocaleString()}点返し）
+        </span>
+        <span className="font-mono text-[#e5b84b]/90">
+          順位点 +45.0 / +5.0 / -15.0 / -35.0 · 同点起家優先
+        </span>
+      </div>
       <table className="w-full border-collapse text-sm">
         <thead>
           <tr className="border-b border-white/20 text-xs text-slate-300">
             <th className="py-2 text-left">順位</th>
             <th className="py-2 text-left">プレイヤー</th>
             <th className="py-2 text-right">最終点</th>
-            <th className="py-2 text-right">収支</th>
+            <th className="py-2 text-right">ポイント</th>
           </tr>
         </thead>
         <tbody>
-          {rankings.map((r, idx) => {
-            const diff = r.score - state.rules.initialScore;
-            const diffStr = `${diff >= 0 ? '+' : ''}${diff.toLocaleString()}`;
+          {rankings.map((r) => {
+            const ptStr = `${r.finalPoints >= 0 ? '+' : ''}${r.finalPoints.toFixed(1)}`;
             return (
               <tr
                 key={r.seat}
                 className={`border-b border-white/10 ${r.seat === 0 ? 'text-[#f2cc6c] font-bold' : ''}`}
               >
-                <td className="py-2">{idx + 1}位</td>
+                <td className="py-2">{r.rank}位</td>
                 <td className="py-2">{r.name}</td>
                 <td className="py-2 text-right font-mono tabular-nums">
                   {r.score.toLocaleString()}
                 </td>
-                <td className="py-2 text-right font-mono tabular-nums">{diffStr}</td>
+                <td
+                  className={`py-2 text-right font-mono tabular-nums font-semibold ${
+                    r.finalPoints > 0
+                      ? 'text-emerald-300'
+                      : r.finalPoints < 0
+                        ? 'text-rose-300'
+                        : 'text-slate-200'
+                  }`}
+                >
+                  {ptStr}
+                </td>
               </tr>
             );
           })}
@@ -2391,6 +2424,12 @@ export const WinCinematicOverlay: React.FC<WinCinematicOverlayProps> = ({
               {perspectiveBadge === '放銃' && (
                 <span className="px-2 py-0.5 rounded-[2px] text-[11px] font-bold bg-[#6e1614] text-[#fde3e0] border border-[#e35a50]/60">
                   振込
+                </span>
+              )}
+              {winner?.paoLiability && state.players[winner.paoLiability.seat] && (
+                <span className="px-2 py-0.5 rounded-[2px] text-[11px] font-bold bg-[#4e1c0e] text-[#ffd7b3] border border-[#f59e0b]/60">
+                  パオ: {state.players[winner.paoLiability.seat].name}
+                  {winner.paoLiability.isFullLiability ? ' 全額' : ' 折半'}
                 </span>
               )}
             </div>

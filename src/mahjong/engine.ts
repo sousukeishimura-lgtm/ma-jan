@@ -804,7 +804,7 @@ export class GameEngine {
     };
   }
 
-  advanceAfterRound(result: RoundResult): void {
+  finalizeRoundForGameOver(result: RoundResult): void {
     const st = this.state;
     const maxWind = st.rules.mode === 'tonpuu' ? 0 : 1;
     const isOorasu = st.roundWind === maxWind && st.roundNumber === 3;
@@ -852,8 +852,13 @@ export class GameEngine {
         st.riichiSticks = 0;
       }
       st.gameOver = true;
-      return;
     }
+  }
+
+  advanceToNextRound(result: RoundResult): void {
+    const st = this.state;
+    if (st.gameOver) return;
+    const maxWind = st.rules.mode === 'tonpuu' ? 0 : 1;
 
     if (result.type === 'draw') {
       st.honba++;
@@ -888,6 +893,13 @@ export class GameEngine {
         st.riichiSticks = 0;
       }
       st.gameOver = true;
+    }
+  }
+
+  advanceAfterRound(result: RoundResult): void {
+    this.finalizeRoundForGameOver(result);
+    if (!this.state.gameOver) {
+      this.advanceToNextRound(result);
     }
   }
 
@@ -1339,13 +1351,18 @@ export class GameEngine {
     if (!this.isActive(sid) || !roundResult) return null;
 
     st.lastRoundResult = roundResult;
-    this.advanceAfterRound(roundResult);
+    this.finalizeRoundForGameOver(roundResult);
     this.emitRender({ event: 'round_end', result: roundResult });
     await this.emitVisualEvent(sid, { type: 'round_end', result: roundResult });
     if (!this.isActive(sid)) return null;
 
     if (typeof this.cb.onRoundEnd === 'function') {
       await this.cb.onRoundEnd(st, roundResult);
+    }
+    if (!this.isActive(sid)) return null;
+
+    if (!st.gameOver) {
+      this.advanceToNextRound(roundResult);
     }
 
     return roundResult;

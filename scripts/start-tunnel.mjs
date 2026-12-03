@@ -16,14 +16,17 @@ const cf = spawn('cloudflared', ['tunnel', '--url', `http://localhost:${PORT}`],
 
 let serverProc = null;
 let started = false;
+let outputBuffer = '';
 
 function launchServer(publicUrl) {
   if (started) return;
   started = true;
   console.log(`\n[Tunnel] Public Invite Origin: ${publicUrl}\n`);
   const cmd = mode === 'prod' ? ['run', 'start'] : ['run', 'dev'];
-  serverProc = spawn('npm', cmd, {
+  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  serverProc = spawn(npmCmd, cmd, {
     stdio: 'inherit',
+    shell: process.platform === 'win32',
     env: { ...process.env, PORT, PUBLIC_URL: publicUrl },
   });
   serverProc.on('exit', (code) => {
@@ -33,8 +36,8 @@ function launchServer(publicUrl) {
 }
 
 function scanChunk(chunk) {
-  const text = chunk.toString('utf8');
-  const match = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+  outputBuffer = (outputBuffer + chunk.toString('utf8')).slice(-65536);
+  const match = outputBuffer.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
   if (match && !started) {
     launchServer(match[0]);
   }
@@ -46,7 +49,16 @@ cf.stderr.on('data', scanChunk);
 cf.on('error', (err) => {
   console.error('[Tunnel] cloudflared not found or failed to start:', err.message);
   console.error('Install cloudflared or run `PUBLIC_URL=https://your-url npm run dev` directly.');
+  serverProc?.kill('SIGTERM');
   process.exit(1);
+});
+
+cf.on('exit', (code, signal) => {
+  serverProc?.kill('SIGTERM');
+  if (!started || (code !== null && code !== 0) || signal) {
+    process.exit(code ?? 1);
+  }
+  process.exit(0);
 });
 
 process.on('SIGINT', () => {

@@ -36,8 +36,12 @@ import {
   MahjongAudio,
   getTempoDelayMs,
   loadPrefs,
+  loadStats,
   normalizePrefs,
+  recordGameStats,
+  resetStats,
   savePrefs,
+  saveStats,
 } from './runtime';
 import {
   buildCutInEvent,
@@ -722,12 +726,21 @@ test('stepSmoothDamp converges without overshoot and is frame-rate invariant acr
   assert.equal(settled.vel, 0);
   assert.ok(settled.maxVal <= 1.0001, `Expected no overshoot, got ${settled.maxVal}`);
 
-  // Edge cases: zero dt, negative dt, NaN safety
+  // Edge cases: zero dt, negative dt, NaN safety, and current === target with nonzero velocity
   const unchanged = stepSmoothDamp(0.4, 1.0, 2.0, 0.05, 0);
   assert.equal(unchanged.value, 0.4);
   const instant = stepSmoothDamp(0.2, 1.0, 0, 0, 0.016);
   assert.equal(instant.value, 1.0);
   assert.equal(instant.velocity, 0);
+
+  // When current === target with nonzero velocity (both positive & negative), do NOT spuriously snap to 0 velocity
+  const posVel = stepSmoothDamp(1.0, 1.0, 3.0, 0.05, 0.016);
+  assert.ok(posVel.value > 1.0, 'Positive velocity at target should smoothly coast and damp back');
+  assert.ok(posVel.velocity !== 0);
+  const negVel = stepSmoothDamp(1.0, 1.0, -3.0, 0.05, 0.016);
+  assert.ok(negVel.value < 1.0, 'Negative velocity at target should symmetrically coast without snapping');
+  assert.ok(negVel.velocity !== 0);
+  assert.ok(Math.abs((posVel.value - 1.0) + (negVel.value - 1.0)) < 1e-9, 'Positive and negative velocities must behave symmetrically');
 });
 
 test('hand tuning, hover neighbor parting, and rihai multi-slot lift arc behave cleanly', () => {
@@ -764,6 +777,7 @@ test('discard, landing settle, riichi stick, meld slide, and cpu draw trajectori
     startY: 0.9,
     startZ: 8.1,
     startRotX: 1.0,
+    startRotY: 0,
     startScale: 1.22,
     targetX: 0.4,
     targetY: 0.27,
@@ -777,6 +791,7 @@ test('discard, landing settle, riichi stick, meld slide, and cpu draw trajectori
   const d1 = sampleDiscardTrajectory(1, discardInput);
   assert.equal(d0.x, discardInput.startX);
   assert.equal(d0.y, discardInput.startY);
+  assert.equal(d0.rotY, 0);
   assert.equal(d0.scale, discardInput.startScale);
   assert.ok(dMid.y > discardInput.startY + 0.3, 'Mid-flight discard should clear the table in a smooth arc');
   assert.ok(Math.abs(d1.x - discardInput.targetX) < 1e-6);
@@ -785,6 +800,33 @@ test('discard, landing settle, riichi stick, meld slide, and cpu draw trajectori
   assert.ok(Math.abs(d1.rotY - discardInput.targetRotY) < 1e-6);
   assert.ok(Math.abs(d1.rotX) < 1e-6);
   assert.equal(d1.scale, 1.0);
+
+  // Opponent seats (1, 2, 3) normal discard stays aligned at startRotY with zero spurious spin
+  for (const seatRotY of [Math.PI / 2, Math.PI, -Math.PI / 2]) {
+    const oppNormal = {
+      ...discardInput,
+      startRotY: seatRotY,
+      targetRotY: seatRotY,
+      isRiichiDeclare: false,
+    };
+    assert.ok(Math.abs(sampleDiscardTrajectory(0, oppNormal).rotY - seatRotY) < 1e-9);
+    assert.ok(Math.abs(sampleDiscardTrajectory(0.5, oppNormal).rotY - seatRotY) < 1e-9);
+    assert.ok(Math.abs(sampleDiscardTrajectory(1, oppNormal).rotY - seatRotY) < 1e-9);
+
+    // Opponent Riichi discard rotates smoothly by +PI/2 from startRotY
+    const oppRiichi = {
+      ...discardInput,
+      startRotY: seatRotY,
+      targetRotY: seatRotY + Math.PI / 2,
+      isRiichiDeclare: true,
+    };
+    const rStart = sampleDiscardTrajectory(0, oppRiichi).rotY;
+    const rMid = sampleDiscardTrajectory(0.5, oppRiichi).rotY;
+    const rEnd = sampleDiscardTrajectory(1, oppRiichi).rotY;
+    assert.ok(Math.abs(rStart - seatRotY) < 1e-9);
+    assert.ok(Math.abs(rMid - (seatRotY + Math.PI / 4)) < 1e-6);
+    assert.ok(Math.abs(rEnd - (seatRotY + Math.PI / 2)) < 1e-6);
+  }
 
   // Landing settle returns to exact rest
   const landStart = sampleLandingSettle(0, false);
@@ -1520,6 +1562,61 @@ test('Kabe safety recognizes 3-wall for 1 and 7-wall for 9, and MahjongAudio.set
   mockAudio.setMuted(false);
   assert.equal(mockAudio.isMuted(), false);
   assert.deepEqual(gainEvents.slice(-2), [{ fn: 'cancel' }, { fn: 'set', val: 0.5 }]);
+});
+
+test('recordGameStats matches targetSeat in multi-human online games and loadStats returns deep copy', () => {
+  resetStats();
+
+  // Simulate online game where all 4 seats have isHuman=true, and seat 0 finished 3rd (22000)
+  const st = createGameState({ seed: 2026 });
+  for (let i = 0; i < 4; i++) {
+    st.players[i].isHuman = true;
+  }
+  st.players[0].score = 22000;
+  st.players[1].score = 41000;
+  st.players[2].score = 29000;
+  st.players[3].score = 8000;
+
+  // Default targetSeat = 0 must record 3rd place, NOT seat 1's 1st place (41000)
+  const afterSeat0 = recordGameStats(st);
+  assert.equal(afterSeat0.games, 1);
+  assert.deepEqual(afterSeat0.ranks, [0, 0, 1, 0]);
+  assert.equal(afterSeat0.bestScore, 25000);
+
+  // Explicit targetSeat = 1 records 1st place and updates bestScore to 41000
+  const afterSeat1 = recordGameStats(st, 1);
+  assert.equal(afterSeat1.games, 2);
+  assert.deepEqual(afterSeat1.ranks, [1, 0, 1, 0]);
+  assert.equal(afterSeat1.bestScore, 41000);
+
+  // loadStats must return a deep copy so caller mutation never corrupts internal state
+  const copy = loadStats();
+  copy.ranks[0] = 999;
+  copy.games = 999;
+  copy.bestScore = 999999;
+  const fresh = loadStats();
+  assert.equal(fresh.games, 2);
+  assert.deepEqual(fresh.ranks, [1, 0, 1, 0]);
+  assert.equal(fresh.bestScore, 41000);
+
+  // saveStats must also defensively copy input
+  const custom = { games: 3, ranks: [1, 1, 1, 0] as [number, number, number, number], bestScore: 52000 };
+  saveStats(custom);
+  custom.ranks[3] = 77;
+  assert.deepEqual(loadStats().ranks, [1, 1, 1, 0]);
+
+  // MahjongAudio.setMuted(false) calls unlock() when ctx is null or suspended
+  const mutedAudio = new MahjongAudio();
+  let unlockCalls = 0;
+  mutedAudio.unlock = () => {
+    unlockCalls++;
+  };
+  mutedAudio.setMuted(true);
+  assert.equal(unlockCalls, 0);
+  mutedAudio.setMuted(false);
+  assert.equal(unlockCalls, 1, 'Unmuting without active AudioContext must call unlock()');
+
+  resetStats();
 });
 
 

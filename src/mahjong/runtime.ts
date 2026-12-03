@@ -977,10 +977,15 @@ export class MahjongAudio {
         this.masterGain.gain.cancelScheduledValues(now);
         this.masterGain.gain.setValueAtTime(0, now);
       }
-    } else if (this.masterGain && this.ctx) {
-      const now = this.ctx.currentTime;
-      this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setValueAtTime(this.volume, now);
+    } else {
+      if (!this.ctx || this.ctx.state === 'suspended') {
+        this.unlock();
+      }
+      if (this.masterGain && this.ctx) {
+        const now = this.ctx.currentTime;
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setValueAtTime(this.volume, now);
+      }
     }
   }
 
@@ -1065,40 +1070,60 @@ export interface LocalStats {
 const STORAGE_KEY = 'mj4p_3d_stats_v1';
 let memoryStats: LocalStats = { games: 0, ranks: [0, 0, 0, 0], bestScore: 25000 };
 
+function cloneStats(stats: LocalStats): LocalStats {
+  return {
+    games: stats.games,
+    ranks: [stats.ranks[0], stats.ranks[1], stats.ranks[2], stats.ranks[3]],
+    bestScore: stats.bestScore,
+  };
+}
+
 export function loadStats(): LocalStats {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<LocalStats>;
-      if (
-        parsed &&
-        typeof parsed.games === 'number' &&
-        Array.isArray(parsed.ranks) &&
-        parsed.ranks.length === 4
-      ) {
-        memoryStats = {
-          games: parsed.games,
-          ranks: [
-            Number(parsed.ranks[0]) || 0,
-            Number(parsed.ranks[1]) || 0,
-            Number(parsed.ranks[2]) || 0,
-            Number(parsed.ranks[3]) || 0,
-          ],
-          bestScore: typeof parsed.bestScore === 'number' ? parsed.bestScore : 25000,
-        };
-        return memoryStats;
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<LocalStats>;
+        if (
+          parsed &&
+          typeof parsed.games === 'number' &&
+          Number.isFinite(parsed.games) &&
+          Array.isArray(parsed.ranks) &&
+          parsed.ranks.length === 4
+        ) {
+          const r0 = Number(parsed.ranks[0]);
+          const r1 = Number(parsed.ranks[1]);
+          const r2 = Number(parsed.ranks[2]);
+          const r3 = Number(parsed.ranks[3]);
+          memoryStats = {
+            games: parsed.games,
+            ranks: [
+              Number.isFinite(r0) ? r0 : 0,
+              Number.isFinite(r1) ? r1 : 0,
+              Number.isFinite(r2) ? r2 : 0,
+              Number.isFinite(r3) ? r3 : 0,
+            ],
+            bestScore:
+              typeof parsed.bestScore === 'number' && Number.isFinite(parsed.bestScore)
+                ? parsed.bestScore
+                : 25000,
+          };
+          return cloneStats(memoryStats);
+        }
       }
     }
   } catch {
     // ignore storage errors
   }
-  return memoryStats;
+  return cloneStats(memoryStats);
 }
 
 export function saveStats(stats: LocalStats): void {
-  memoryStats = stats;
+  memoryStats = cloneStats(stats);
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(stats));
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(memoryStats));
+    }
   } catch {
     // ignore storage errors
   }
@@ -1107,10 +1132,10 @@ export function saveStats(stats: LocalStats): void {
 export function resetStats(): LocalStats {
   const empty: LocalStats = { games: 0, ranks: [0, 0, 0, 0], bestScore: 25000 };
   saveStats(empty);
-  return empty;
+  return cloneStats(empty);
 }
 
-export function recordGameStats(state: GameState): LocalStats {
+export function recordGameStats(state: GameState, targetSeat = 0): LocalStats {
   const rankings = getRankings(state);
   const stats = loadStats();
   const next: LocalStats = {
@@ -1119,7 +1144,7 @@ export function recordGameStats(state: GameState): LocalStats {
     bestScore: stats.bestScore,
   };
   for (let i = 0; i < rankings.length; i++) {
-    if (rankings[i].isHuman) {
+    if (rankings[i].seat === targetSeat) {
       next.ranks[i] = (next.ranks[i] || 0) + 1;
       if (rankings[i].score > next.bestScore) next.bestScore = rankings[i].score;
       break;

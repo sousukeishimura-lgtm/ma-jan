@@ -488,10 +488,16 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
 interface StatsModalProps {
   stats: LocalStats;
   onReset: (next: LocalStats) => void;
+  onOpenDriveSync?: () => void;
   onClose: () => void;
 }
 
-export const StatsModal: React.FC<StatsModalProps> = ({ stats, onReset, onClose }) => {
+export const StatsModal: React.FC<StatsModalProps> = ({
+  stats,
+  onReset,
+  onOpenDriveSync,
+  onClose,
+}) => {
   const avgRank =
     stats.games > 0
       ? (
@@ -519,6 +525,15 @@ export const StatsModal: React.FC<StatsModalProps> = ({ stats, onReset, onClose 
       }
       footer={
         <>
+          {onOpenDriveSync && (
+            <button
+              type="button"
+              onClick={onOpenDriveSync}
+              className="px-3.5 py-1.5 rounded text-xs font-semibold border border-[#d9b25a]/45 bg-[#18150c] hover:bg-[#241f11] text-[#f5dfa3] cursor-pointer"
+            >
+              Googleドライブ同期
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onReset(resetStats())}

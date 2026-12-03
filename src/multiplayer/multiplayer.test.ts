@@ -315,6 +315,8 @@ test('SeatProjector rotates every seat field accurately for viewers 0..3 and mas
   };
   st.discardSequence.push({ seat: 3, tileId: dTile.id, roundDiscardIdx: 0 });
   st.players[2].drawnTile = st.players[2].hand[0];
+  st.players[2].isRiichi = true;
+  st.players[2].riichiDiscardsSnapshot = 7;
 
   const serverState = st as unknown as ServerGameState;
 
@@ -330,6 +332,11 @@ test('SeatProjector rotates every seat field accurately for viewers 0..3 and mas
       const abs = (viewer + rel) % 4;
       assert.equal(projected.players[rel].seat, rel);
       assert.equal(projected.players[rel].name, st.players[abs].name);
+      assert.equal(
+        projected.players[rel].riichiDiscardsSnapshot,
+        st.players[abs].riichiDiscardsSnapshot,
+        'Public riichiDiscardsSnapshot must be preserved for all seats (never collapsed to -1)',
+      );
 
       if (rel === 0) {
         assert.ok(
@@ -806,3 +813,509 @@ test('Live WS: grace_wait expiry triggers immediate cpu_takeover on active turn,
     await srv.cleanup();
   }
 });
+
+test('Live WS: game:prefs immediate resolution (autoTsumogiri self prompt & noCall claim prompt) and cpu_takeover ignores game:action', async () => {
+  const srv = await createTestServer({
+    claimTimerMs: 15_000,
+    graceWaitMs: 80,
+  });
+  try {
+    const host = await srv.connect();
+    host.send({
+      type: 'room:create',
+      nickname: 'HostPref',
+      config: { mode: 'tonpuu', shuffleSeats: false, turnTimerSec: 30 },
+    });
+    const hostJoined = await host.waitFor('room:joined');
+    const roomCode = hostJoined.roomCode;
+
+    const guest = await srv.connect();
+    guest.send({ type: 'room:join', roomCode, nickname: 'GuestPref' });
+    await guest.waitFor('room:joined');
+    guest.send({ type: 'room:set_ready', ready: true });
+    await host.waitFor('room:state', (m) => m.room.canStart);
+
+    host.send({ type: 'room:start' });
+    await host.waitFor('game:snapshot');
+    await guest.waitFor('game:snapshot');
+
+    // Wait for host's first self prompt
+    const firstPromptMsg = await host.waitFor(
+      'game:prompt',
+      (m) => m.prompt !== null && m.prompt.type === 'self',
+    );
+    const firstSelf = firstPromptMsg.prompt as Extract<ClientPromptPayload, { type: 'self' }>;
+    const hostDiscardTile = firstSelf.legal.discards[0];
+
+    // Configure guest hand deterministically so hostDiscardTile triggers a non-Ron Pon claim on seat 1
+    const internalRoom = srv.manager.rooms.get(roomCode);
+    assert(internalRoom && internalRoom.serverState);
+    const targetId = hostDiscardTile.id;
+    const altBase = targetId === 27 ? 28 : 27;
+    const fillerIds = [0, 4, 8, 9, 13, 17, 18, 22, 26, altBase, altBase === 28 ? 29 : 28];
+    internalRoom.serverState.players[1].hand = [
+      makeTile(targetId, 95001),
+      makeTile(targetId, 95002),
+      ...fillerIds.map((id, idx) => makeTile(id, 95003 + idx)),
+    ];
+
+    // Host discards -> guest receives long 15s claim prompt
+    host.send({
+      type: 'game:action',
+      payload: {
+        promptSeq: firstSelf.promptSeq,
+        actionType: 'discard',
+        tileUid: hostDiscardTile.uid,
+      },
+    });
+    const claimPromptMsg = await guest.waitFor(
+      'game:prompt',
+      (m) => m.prompt !== null && m.prompt.type === 'claim',
+    );
+    assert.equal(claimPromptMsg.prompt?.type, 'claim');
+
+    // Guest enables noCall mid-claim -> must resolve claim immediately without waiting 15s
+    const tClaim = performance.now();
+    guest.send({ type: 'game:prefs', prefs: { noCall: true } });
+    await guest.waitFor('game:prompt', (m) => m.prompt === null, 1500);
+    const guestTurnPrompt = await guest.waitFor(
+      'game:prompt',
+      (m) => m.prompt !== null && m.prompt.type === 'self',
+      2000,
+    );
+    assert.ok(
+      performance.now() - tClaim < 2000,
+      'noCall toggle during active claim prompt should pass immediately',
+    );
+
+    // Ensure guest prompt is non-tsumo & non-kyushu (clear draw/hand if needed) and test autoTsumogiri immediate resolution
+    const guestSelf = guestTurnPrompt.prompt as Extract<ClientPromptPayload, { type: 'self' }>;
+    if (!guestSelf.legal.canTsumo && !guestSelf.legal.canKyushu) {
+      const tSelf = performance.now();
+      guest.send({ type: 'game:prefs', prefs: { autoTsumogiri: true } });
+      await guest.waitFor('game:prompt', (m) => m.prompt === null, 1500);
+      await host.waitFor('game:event', (m) => m.event.type === 'discard' && m.event.seat === 1, 1500);
+      assert.ok(
+        performance.now() - tSelf < 1500,
+        'autoTsumogiri toggle during active self prompt should discard immediately',
+      );
+    }
+
+    // Wait for host's next turn (enable host noCall first so claim prompts don't stall for 15s)
+    host.send({ type: 'game:prefs', prefs: { noCall: true } });
+    const nextHostPromptMsg = await host.waitFor(
+      'game:prompt',
+      (m) => m.prompt !== null && m.prompt.type === 'self',
+      3000,
+    );
+    const nextHostSelf = nextHostPromptMsg.prompt as Extract<ClientPromptPayload, { type: 'self' }>;
+
+    // Simulate cpu_takeover state on host seat while socket still attempts to send game:action
+    internalRoom.seats[0].connection = 'cpu_takeover';
+    host.send({
+      type: 'game:action',
+      payload: {
+        promptSeq: nextHostSelf.promptSeq,
+        actionType: 'discard',
+        tileUid: nextHostSelf.legal.discards[0].uid,
+      },
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(
+      internalRoom.activeSelfPrompt && internalRoom.activeSelfPrompt.promptSeq === nextHostSelf.promptSeq,
+      'cpu_takeover seat must reject/ignore client game:action',
+    );
+  } finally {
+    await srv.cleanup();
+  }
+});
+
+test('Live WS: per-socket sliding window rate limit returns RATE_LIMIT error and closes abusive sockets', async () => {
+  const srv = await createTestServer({
+    rateLimitWindowMs: 1000,
+    rateLimitMaxMessages: 4,
+    rateLimitMaxViolations: 2,
+  });
+  try {
+    const client = await srv.connect();
+    for (let i = 0; i < 4; i++) {
+      client.send({ type: 'room:set_ready', ready: i % 2 === 0 });
+    }
+    // 5th message hits rate limit -> RATE_LIMIT error
+    client.send({ type: 'room:set_ready', ready: true });
+    const err = await client.waitFor('room:error');
+    assert.equal(err.code, 'RATE_LIMIT');
+
+    // 6th message hits 2nd violation -> closes socket with 1008
+    const closedPromise = new Promise<number>((resolve) => {
+      client.ws.once('close', (code) => resolve(code));
+    });
+    client.send({ type: 'room:set_ready', ready: false });
+    const closeCode = await closedPromise;
+    assert.equal(closeCode, 1008);
+  } finally {
+    await srv.cleanup();
+  }
+});
+
+test('Live WS: pendingRecoveries TTL expiration, cleanup on original seat reconnect, and early GC when zero recoverable humans remain', async () => {
+  const srv = await createTestServer({
+    graceWaitMs: 2500,
+    recoveryTtlMs: 120,
+    allTakeoverGcMs: 120,
+    allDisconnectedGcMs: 60_000,
+    gcSweepIntervalMs: 40,
+  });
+  try {
+    const host = await srv.connect();
+    host.send({
+      type: 'room:create',
+      nickname: 'HostRec',
+      config: { mode: 'tonpuu', shuffleSeats: false, turnTimerSec: 30 },
+    });
+    const hostJoined = await host.waitFor('room:joined');
+    const roomCode = hostJoined.roomCode;
+
+    const guest = await srv.connect();
+    guest.send({ type: 'room:join', roomCode, nickname: 'GuestRec' });
+    const guestJoined = await guest.waitFor('room:joined');
+    const guestToken = guestJoined.seatToken;
+    guest.send({ type: 'room:set_ready', ready: true });
+    await host.waitFor('room:state', (m) => m.room.canStart);
+
+    host.send({ type: 'room:start' });
+    await host.waitFor('game:snapshot');
+    await guest.waitFor('game:snapshot');
+
+    // Guest disconnects -> grace_wait
+    await guest.close();
+    await host.waitFor('room:state', (m) =>
+      m.room.seats.some((s) => s.name === 'GuestRec' && s.connection === 'grace_wait'),
+    );
+
+    // 1. Recovery request expires after TTL via runGcSweep
+    const requester1 = await srv.connect();
+    requester1.send({ type: 'room:request_recovery', roomCode, nickname: 'GuestRec' });
+    await requester1.waitFor('room:recovery_pending');
+    await host.waitFor('room:state', (m) => m.room.pendingRecoveryRequests.length === 1);
+
+    const deniedTtl = await requester1.waitFor('room:recovery_denied', undefined, 2000);
+    assert.ok(deniedTtl.message.includes('タイムアウト'));
+    await host.waitFor('room:state', (m) => m.room.pendingRecoveryRequests.length === 0, 2000);
+
+    // 2. Original seat reconnect clears any newly submitted pending recovery request
+    const requester2 = await srv.connect();
+    requester2.send({ type: 'room:request_recovery', roomCode, nickname: 'GuestRec' });
+    await requester2.waitFor('room:recovery_pending');
+    await host.waitFor('room:state', (m) => m.room.pendingRecoveryRequests.length === 1);
+
+    const guestRejoined = await srv.connect();
+    guestRejoined.send({ type: 'room:reconnect', roomCode, seatToken: guestToken });
+    await guestRejoined.waitFor('room:joined');
+
+    const deniedByReconnect = await requester2.waitFor('room:recovery_denied', undefined, 2000);
+    assert.ok(deniedByReconnect.message.includes('再接続'));
+    await host.waitFor('room:state', (m) => m.room.pendingRecoveryRequests.length === 0, 2000);
+
+    // 3. Explicit leaves put all seats into cpu_takeover (0 recoverable humans) -> early GC runs well before allDisconnectedGcMs (60s)
+    host.send({ type: 'room:leave' });
+    guestRejoined.send({ type: 'room:leave' });
+    await new Promise<void>((resolve, reject) => {
+      const deadline = Date.now() + 2000;
+      const poll = () => {
+        if (srv.manager.rooms.size === 0) {
+          resolve();
+          return;
+        }
+        if (Date.now() > deadline) {
+          reject(new Error('Expected early GC when 0 recoverable humans remain'));
+          return;
+        }
+        setTimeout(poll, 30);
+      };
+      poll();
+    });
+    assert.equal(srv.manager.rooms.size, 0);
+  } finally {
+    await srv.cleanup();
+  }
+});
+
+test('OnlineClientAdapter preserves stateVersion until stateVersion===1 snapshot and caps auto-reconnect at MAX_RECONNECT_ATTEMPTS', async () => {
+  const { MAX_RECONNECT_ATTEMPTS, OnlineClientAdapter } = await import('./clientAdapter');
+  assert.equal(MAX_RECONNECT_ATTEMPTS, 10);
+
+  const g = globalThis as unknown as {
+    window?: unknown;
+    WebSocket?: unknown;
+  };
+  const prevWindow = g.window;
+  const prevWebSocket = g.WebSocket;
+
+  const sockets: Array<{
+    readyState: number;
+    onopen: (() => void) | null;
+    onmessage: ((evt: { data: string }) => void) | null;
+    onclose: (() => void) | null;
+    onerror: (() => void) | null;
+    send: (data: string) => void;
+    close: () => void;
+  }> = [];
+
+  class FakeWebSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSED = 3;
+    readyState = FakeWebSocket.CONNECTING;
+    onopen: (() => void) | null = null;
+    onmessage: ((evt: { data: string }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    sent: string[] = [];
+    constructor(_url: string) {
+      sockets.push(this);
+    }
+    send(data: string) {
+      this.sent.push(data);
+    }
+    close() {
+      this.readyState = FakeWebSocket.CLOSED;
+    }
+  }
+
+  g.window = {
+    location: { protocol: 'http:', host: 'localhost:3000', hostname: 'localhost', origin: 'http://localhost:3000' },
+    setTimeout: (fn: () => void) => setTimeout(fn, 1),
+    clearTimeout: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+  };
+  g.WebSocket = FakeWebSocket;
+
+  try {
+    const errors: Array<{ code: string; message: string }> = [];
+    let snapshotCount = 0;
+    const adapter = new OnlineClientAdapter({
+      onRoomError: (code, message) => errors.push({ code, message }),
+      onGameSnapshot: () => {
+        snapshotCount++;
+      },
+    });
+
+    adapter.createRoom('Tester');
+    assert.equal(sockets.length, 1);
+    const ws = sockets[0];
+    ws.readyState = FakeWebSocket.OPEN;
+    ws.onopen?.();
+
+    const dummyState = {} as ClientGameState;
+    const dummyRoom = {} as ClientRoomState;
+
+    // Receive match 1 snapshot at stateVersion 15
+    ws.onmessage?.({
+      data: JSON.stringify({
+        type: 'game:snapshot',
+        stateVersion: 15,
+        state: dummyState,
+        room: dummyRoom,
+        timer: null,
+        prompt: null,
+        roundEndSync: null,
+      }),
+    });
+    assert.equal(adapter.getLastStateVersion(), 15);
+
+    // Calling startMatch / rematch does NOT eagerly zero lastStateVersion
+    adapter.startMatch();
+    assert.equal(adapter.getLastStateVersion(), 15);
+    adapter.rematch();
+    assert.equal(adapter.getLastStateVersion(), 15);
+
+    // Stale version 14 is still dropped, while stateVersion === 1 (new match start) resets cleanly
+    ws.onmessage?.({
+      data: JSON.stringify({
+        type: 'game:snapshot',
+        stateVersion: 14,
+        state: dummyState,
+        room: dummyRoom,
+        timer: null,
+        prompt: null,
+        roundEndSync: null,
+      }),
+    });
+    assert.equal(snapshotCount, 1);
+
+    ws.onmessage?.({
+      data: JSON.stringify({
+        type: 'game:snapshot',
+        stateVersion: 1,
+        state: dummyState,
+        room: dummyRoom,
+        timer: null,
+        prompt: null,
+        roundEndSync: null,
+      }),
+    });
+    assert.equal(snapshotCount, 2);
+    assert.equal(adapter.getLastStateVersion(), 1);
+
+    // Activate session and simulate repeated drops up to MAX_RECONNECT_ATTEMPTS
+    ws.onmessage?.({
+      data: JSON.stringify({
+        type: 'room:joined',
+        roomCode: 'ABCDEF',
+        seatToken: 'a'.repeat(32),
+        nickname: 'Tester',
+        room: dummyRoom,
+      }),
+    });
+
+    for (let i = 0; i < MAX_RECONNECT_ATTEMPTS; i++) {
+      const cur = sockets[sockets.length - 1];
+      cur.onclose?.();
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    // 11th close exceeds MAX_RECONNECT_ATTEMPTS -> stops retrying & notifies CONNECTION_FAILED
+    const last = sockets[sockets.length - 1];
+    last.onclose?.();
+    assert.equal(adapter.getStatus(), 'disconnected');
+    assert.ok(errors.some((e) => e.code === 'CONNECTION_FAILED'));
+  } finally {
+    g.window = prevWindow;
+    g.WebSocket = prevWebSocket;
+  }
+});
+
+test('Live WS: malformed payloads (null/missing game:prefs, bad action/config) return INVALID_INPUT without crashing server', async () => {
+  const srv = await createTestServer();
+  try {
+    const host = await srv.connect();
+    host.send({ type: 'room:create', nickname: 'SafeHost' });
+    await host.waitFor('room:joined');
+
+    // prefs: null -> INVALID_INPUT
+    host.send({ type: 'game:prefs', prefs: null });
+    const err1 = await host.waitFor('room:error');
+    assert.equal(err1.code, 'INVALID_INPUT');
+
+    // missing prefs -> INVALID_INPUT
+    host.send({ type: 'game:prefs' });
+    const err2 = await host.waitFor('room:error');
+    assert.equal(err2.code, 'INVALID_INPUT');
+
+    // array prefs -> INVALID_INPUT
+    host.send({ type: 'game:prefs', prefs: ['bad'] });
+    const err3 = await host.waitFor('room:error');
+    assert.equal(err3.code, 'INVALID_INPUT');
+
+    // non-object game:action payload -> INVALID_INPUT
+    host.send({ type: 'game:action', payload: null });
+    const err4 = await host.waitFor('room:error');
+    assert.equal(err4.code, 'INVALID_INPUT');
+
+    // non-object room:update_config -> INVALID_INPUT
+    host.send({ type: 'room:update_config', config: 'bad' });
+    const err5 = await host.waitFor('room:error');
+    assert.equal(err5.code, 'INVALID_INPUT');
+
+    // Server remains healthy and accepts subsequent valid prefs update
+    host.send({ type: 'game:prefs', prefs: { autoTsumogiri: true } });
+    const okState = await host.waitFor('room:state', (m) => m.room.myPrefs.autoTsumogiri === true);
+    assert.equal(okState.room.myPrefs.autoTsumogiri, true);
+  } finally {
+    await srv.cleanup();
+  }
+});
+
+test('Live WS: final Oorasu round delivers game:round_end with pre-advance roundNumber/dealer before transitioning to game:over', async () => {
+  const srv = await createTestServer({
+    roundEndTimeoutOverrideMs: 5000,
+  });
+  try {
+    const host = await srv.connect();
+    host.send({
+      type: 'room:create',
+      nickname: 'FinalHost',
+      config: { mode: 'tonpuu', shuffleSeats: false, turnTimerSec: 30, cpuLevel: 2 },
+    });
+    const joined = await host.waitFor('room:joined');
+    const roomCode = joined.roomCode;
+
+    host.send({ type: 'room:start' });
+    await host.waitFor('game:snapshot');
+
+    const promptMsg = await host.waitFor(
+      'game:prompt',
+      (m) => m.prompt !== null && m.prompt.type === 'self',
+    );
+    const selfPrompt = promptMsg.prompt as Extract<ClientPromptPayload, { type: 'self' }>;
+    const discardTile = selfPrompt.legal.discards[0];
+
+    // Configure Oorasu (East 4: roundWind=0, roundNumber=3) with dealer at seat 2,
+    // and give CPU seat 3 a ready Yakuhai Ron hand waiting on discardTile.id.
+    const internalRoom = srv.manager.rooms.get(roomCode);
+    assert(internalRoom && internalRoom.serverState);
+    const st = internalRoom.serverState;
+    st.roundWind = 0;
+    st.roundNumber = 3;
+    st.dealer = 2;
+    st.honba = 1;
+    st.players[0].score = 24000;
+    st.players[1].score = 25000;
+    st.players[2].score = 26000;
+    st.players[3].score = 25000;
+
+    const yakuId = discardTile.id === 31 ? 32 : 31;
+    st.players[3].hand = [
+      makeTile(0, 98001),
+      makeTile(1, 98002),
+      makeTile(2, 98003),
+      makeTile(12, 98004),
+      makeTile(13, 98005),
+      makeTile(14, 98006),
+      makeTile(24, 98007),
+      makeTile(25, 98008),
+      makeTile(26, 98009),
+      makeTile(yakuId, 98010),
+      makeTile(yakuId, 98011),
+      makeTile(yakuId, 98012),
+      makeTile(discardTile.id, 98013),
+    ];
+    st.players[3].melds = [];
+    st.players[3].discards = [];
+    st.players[3].isTempFuriten = false;
+    st.players[3].isRiichiFuriten = false;
+
+    // Host discards -> CPU seat 3 Rons -> ends match (Oorasu non-dealer win)
+    host.send({
+      type: 'game:action',
+      payload: {
+        promptSeq: selfPrompt.promptSeq,
+        actionType: 'discard',
+        tileUid: discardTile.uid,
+      },
+    });
+
+    const roundEndMsg = await host.waitFor('game:round_end', undefined, 3000);
+    assert.equal(roundEndMsg.result.type, 'win');
+    assert.equal(roundEndMsg.state.roundWind, 0, 'Final round wind must remain East during round_end');
+    assert.equal(roundEndMsg.state.roundNumber, 3, 'Final roundNumber must remain 3 (not advance)');
+    assert.equal(roundEndMsg.state.dealer, 2, 'Final dealer must remain seat 2 during round_end');
+    assert.equal(roundEndMsg.state.honba, 1, 'Final honba must remain 1 during round_end');
+    assert.equal(roundEndMsg.state.gameOver, true);
+
+    // Must wait for game:round_ready before game:over is emitted
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(
+      host.messages.some((m) => m.type === 'game:over'),
+      false,
+      'game:over must wait until players acknowledge game:round_end',
+    );
+
+    host.send({ type: 'game:round_ready' });
+    const gameOverMsg = await host.waitFor('game:over', undefined, 2000);
+    assert.equal(gameOverMsg.state.gameOver, true);
+  } finally {
+    await srv.cleanup();
+  }
+});
+
+

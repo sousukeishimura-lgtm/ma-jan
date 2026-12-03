@@ -68,11 +68,16 @@ import {
 
 export interface RoomManagerOptions {
   maxRooms?: number;
+  maxPendingRecoveriesPerRoom?: number;
   publicUrl?: string | null;
   heartbeatIntervalMs?: number;
   graceWaitMs?: number;
   riichiAutoDiscardMs?: number;
   allDisconnectedGcMs?: number;
+  allTakeoverGcMs?: number;
+  noRecoverableHumansGcMs?: number;
+  recoveryTtlMs?: number;
+  recoveryRequestTtlMs?: number;
   idleRoomGcMs?: number;
   gcSweepIntervalMs?: number;
   cpuDelayMs?: number;
@@ -80,6 +85,11 @@ export interface RoomManagerOptions {
   roundEndTimeoutOverrideMs?: number;
   cpuTakeoverTriggerDelayMs?: number;
   eventPaceMs?: number;
+  rateLimitWindowMs?: number;
+  rateLimitMaxMessages?: number;
+  roomCreateWindowMs?: number;
+  roomCreateMaxCount?: number;
+  rateLimitMaxViolations?: number;
 }
 
 interface InternalSeat {
@@ -176,6 +186,10 @@ function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 // ============================================================================
 // 2. Room Instance & Authoritative OnlineMatchSession
 // ============================================================================
@@ -188,6 +202,7 @@ class OnlineRoom {
   seats: InternalSeat[];
   lastHumanActivityAt = Date.now();
   allDisconnectedSince: number | null = null;
+  allCpuTakeoverSince: number | null = null;
   pendingRecoveries = new Map<string, PendingRecovery>();
 
   // Match runtime state
@@ -230,6 +245,16 @@ class OnlineRoom {
     return count;
   }
 
+  getRecoverableHumanCount(): number {
+    let count = 0;
+    for (const s of this.seats) {
+      if (s.kind === 'human' && (s.connection === 'connected' || s.connection === 'grace_wait')) {
+        count++;
+      }
+    }
+    return count;
+  }
+
   getHumanCount(): number {
     let count = 0;
     for (const s of this.seats) {
@@ -265,15 +290,26 @@ class OnlineRoom {
     if (this.getConnectedHumanCount() > 0) {
       this.allDisconnectedSince = null;
     }
+    if (this.getRecoverableHumanCount() > 0) {
+      this.allCpuTakeoverSince = null;
+    }
   }
 
   updateDisconnectedTracker(): void {
+    const now = Date.now();
     if (this.getConnectedHumanCount() === 0) {
       if (this.allDisconnectedSince === null) {
-        this.allDisconnectedSince = Date.now();
+        this.allDisconnectedSince = now;
       }
     } else {
       this.allDisconnectedSince = null;
+    }
+    if (this.getRecoverableHumanCount() === 0) {
+      if (this.allCpuTakeoverSince === null) {
+        this.allCpuTakeoverSince = now;
+      }
+    } else {
+      this.allCpuTakeoverSince = null;
     }
   }
 
@@ -405,6 +441,11 @@ class OnlineRoom {
   }
 
   clearAllTimersAndEngine(): void {
+    // Stop engine first so sessionId invalidates before resolving any pending prompts
+    if (this.engine) {
+      this.engine.stop();
+      this.engine = null;
+    }
     this.stopTimerBroadcast();
     for (const s of this.seats) {
       if (s.graceTimer) {
@@ -432,10 +473,6 @@ class OnlineRoom {
       this.activeRoundEndWait = null;
       r();
     }
-    if (this.engine) {
-      this.engine.stop();
-      this.engine = null;
-    }
   }
 }
 
@@ -448,25 +485,38 @@ export class OnlineRoomManager {
   private readonly socketBindings = new Map<WebSocket, SocketBinding>();
   private readonly socketAlive = new Map<WebSocket, boolean>();
   private readonly recoverySockets = new Map<WebSocket, { roomCode: string; requestId: string }>();
+  private readonly socketRateLimits = new Map<
+    WebSocket,
+    { msgTimestamps: number[]; createTimestamps: number[]; violations: number }
+  >();
 
   private readonly maxRooms: number;
+  private readonly maxPendingRecoveriesPerRoom: number;
   private readonly publicUrl: string | null;
   private readonly heartbeatIntervalMs: number;
   private readonly graceWaitMs: number;
   private readonly riichiAutoDiscardMs: number;
   private readonly allDisconnectedGcMs: number;
+  private readonly allTakeoverGcMs: number;
+  private readonly recoveryTtlMs: number;
   private readonly idleRoomGcMs: number;
   private readonly cpuDelayMs: number;
   private readonly claimTimerMs: number;
   private readonly roundEndTimeoutOverrideMs: number | null;
   private readonly cpuTakeoverTriggerDelayMs: number;
   private readonly eventPaceMs: number;
+  private readonly rateLimitWindowMs: number;
+  private readonly rateLimitMaxMessages: number;
+  private readonly roomCreateWindowMs: number;
+  private readonly roomCreateMaxCount: number;
+  private readonly rateLimitMaxViolations: number;
 
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private gcTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: RoomManagerOptions = {}) {
     this.maxRooms = options.maxRooms ?? 64;
+    this.maxPendingRecoveriesPerRoom = options.maxPendingRecoveriesPerRoom ?? 8;
     this.publicUrl = options.publicUrl ?? (process.env.PUBLIC_URL?.trim() || null);
     this.heartbeatIntervalMs =
       options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
@@ -475,12 +525,21 @@ export class OnlineRoomManager {
       options.riichiAutoDiscardMs ?? DEFAULT_RIICHI_AUTO_DISCARD_MS;
     this.allDisconnectedGcMs =
       options.allDisconnectedGcMs ?? DEFAULT_ALL_DISCONNECTED_GC_MS;
+    this.allTakeoverGcMs =
+      options.allTakeoverGcMs ?? options.noRecoverableHumansGcMs ?? 10_000;
+    this.recoveryTtlMs =
+      options.recoveryTtlMs ?? options.recoveryRequestTtlMs ?? 60_000;
     this.idleRoomGcMs = options.idleRoomGcMs ?? DEFAULT_IDLE_ROOM_GC_MS;
     this.cpuDelayMs = options.cpuDelayMs ?? 320;
     this.claimTimerMs = options.claimTimerMs ?? CLAIM_TIMER_SEC * 1000;
     this.roundEndTimeoutOverrideMs = options.roundEndTimeoutOverrideMs ?? null;
     this.cpuTakeoverTriggerDelayMs = options.cpuTakeoverTriggerDelayMs ?? 120;
     this.eventPaceMs = options.eventPaceMs ?? 240;
+    this.rateLimitWindowMs = options.rateLimitWindowMs ?? 1_000;
+    this.rateLimitMaxMessages = options.rateLimitMaxMessages ?? 20;
+    this.roomCreateWindowMs = options.roomCreateWindowMs ?? 10_000;
+    this.roomCreateMaxCount = options.roomCreateMaxCount ?? 3;
+    this.rateLimitMaxViolations = options.rateLimitMaxViolations ?? 5;
 
     if (this.heartbeatIntervalMs > 0) {
       this.heartbeatTimer = setInterval(
@@ -513,10 +572,67 @@ export class OnlineRoomManager {
     for (const room of Array.from(this.rooms.values())) {
       this.destroyRoom(room, 'サーバーが再起動されました');
     }
+    for (const ws of Array.from(this.socketAlive.keys())) {
+      try {
+        ws.close(1001, 'Server shutting down');
+      } catch {
+        // ignore
+      }
+    }
+    this.socketAlive.clear();
+    this.socketBindings.clear();
+    this.recoverySockets.clear();
+    this.socketRateLimits.clear();
+  }
+
+  private checkSocketRateLimit(ws: WebSocket, msgType: string): boolean {
+    const tracker = this.socketRateLimits.get(ws);
+    if (!tracker) return true;
+    const now = Date.now();
+
+    tracker.msgTimestamps = tracker.msgTimestamps.filter(
+      (ts) => now - ts < this.rateLimitWindowMs,
+    );
+    tracker.createTimestamps = tracker.createTimestamps.filter(
+      (ts) => now - ts < this.roomCreateWindowMs,
+    );
+
+    const overGeneralLimit = tracker.msgTimestamps.length >= this.rateLimitMaxMessages;
+    const overCreateLimit =
+      msgType === 'room:create' && tracker.createTimestamps.length >= this.roomCreateMaxCount;
+
+    if (overGeneralLimit || overCreateLimit) {
+      tracker.violations += 1;
+      safeSend(ws, {
+        type: 'room:error',
+        code: 'RATE_LIMIT',
+        message: '送信頻度が高すぎます。少し待ってから再操作してください',
+      });
+      if (tracker.violations >= this.rateLimitMaxViolations) {
+        this.handleSocketClose(ws);
+        try {
+          ws.close(1008, 'Rate limit exceeded');
+        } catch {
+          // ignore
+        }
+      }
+      return false;
+    }
+
+    tracker.msgTimestamps.push(now);
+    if (msgType === 'room:create') {
+      tracker.createTimestamps.push(now);
+    }
+    return true;
   }
 
   attachSocket(ws: WebSocket): void {
     this.socketAlive.set(ws, true);
+    this.socketRateLimits.set(ws, {
+      msgTimestamps: [],
+      createTimestamps: [],
+      violations: 0,
+    });
 
     ws.on('pong', () => {
       this.socketAlive.set(ws, true);
@@ -536,8 +652,25 @@ export class OnlineRoomManager {
         });
         return;
       }
-      if (!parsed || typeof parsed.type !== 'string') return;
-      this.handleMessage(ws, parsed);
+      if (!isPlainObject(parsed) || typeof parsed.type !== 'string') {
+        safeSend(ws, {
+          type: 'room:error',
+          code: 'INVALID_INPUT',
+          message: '不正なメッセージ形式です',
+        });
+        return;
+      }
+      if (!this.checkSocketRateLimit(ws, parsed.type)) return;
+      try {
+        this.handleMessage(ws, parsed as ClientToServerMessage);
+      } catch (err) {
+        console.error('[Mahjong Server] handleMessage error:', err);
+        safeSend(ws, {
+          type: 'room:error',
+          code: 'INVALID_INPUT',
+          message: '不正なリクエストが送信されました',
+        });
+      }
     });
 
     ws.on('close', () => {
@@ -577,6 +710,14 @@ export class OnlineRoomManager {
     for (const room of Array.from(this.rooms.values())) {
       if (room.destroyed) continue;
       if (
+        room.phase === 'playing' &&
+        room.allCpuTakeoverSince !== null &&
+        now - room.allCpuTakeoverSince >= this.allTakeoverGcMs
+      ) {
+        this.destroyRoom(room, '参加中のプレイヤーが不在となったためルームを終了しました');
+        continue;
+      }
+      if (
         room.allDisconnectedSince !== null &&
         now - room.allDisconnectedSince >= this.allDisconnectedGcMs
       ) {
@@ -588,6 +729,23 @@ export class OnlineRoomManager {
         now - room.lastHumanActivityAt >= this.idleRoomGcMs
       ) {
         this.destroyRoom(room, '無操作のためルームが自動解散されました');
+        continue;
+      }
+
+      let expiredRecoveries = 0;
+      for (const [reqId, req] of Array.from(room.pendingRecoveries.entries())) {
+        if (now - req.createdAt >= this.recoveryTtlMs) {
+          room.pendingRecoveries.delete(reqId);
+          this.recoverySockets.delete(req.ws);
+          safeSend(req.ws, {
+            type: 'room:recovery_denied',
+            message: '復帰申請がタイムアウトしました',
+          });
+          expiredRecoveries++;
+        }
+      }
+      if (expiredRecoveries > 0) {
+        this.broadcastRoomState(room);
       }
     }
   }
@@ -750,7 +908,7 @@ export class OnlineRoomManager {
       this.transferHostIfNeeded(room);
       room.updateDisconnectedTracker();
       this.broadcastRoomState(room);
-      this.triggerImmediateCpuTakeoverIfWaiting(room, seat.absSeat);
+      this.triggerImmediateCpuTakeoverIfWaiting(room, seat.absSeat, true);
       this.checkRoundEndReadyProgress(room);
       return;
     }
@@ -768,14 +926,15 @@ export class OnlineRoomManager {
       this.transferHostIfNeeded(room);
       room.updateDisconnectedTracker();
       this.broadcastRoomState(room);
-      // Immediately trigger CPU decision if this seat is currently holding an open prompt
-      this.triggerImmediateCpuTakeoverIfWaiting(room, seat.absSeat);
+      // Grace period already elapsed: immediately trigger CPU decision without extra delay
+      this.triggerImmediateCpuTakeoverIfWaiting(room, seat.absSeat, true);
       this.checkRoundEndReadyProgress(room);
     }, this.graceWaitMs);
   }
 
   private handleSocketClose(ws: WebSocket): void {
     this.socketAlive.delete(ws);
+    this.socketRateLimits.delete(ws);
     this.detachSocketFromCurrentRoom(ws, false);
   }
 
@@ -807,7 +966,15 @@ export class OnlineRoomManager {
         this.handleUpdateConfig(ws, msg.config);
         return;
       case 'room:set_ready':
-        this.handleSetReady(ws, !!msg.ready);
+        if (typeof msg.ready !== 'boolean') {
+          safeSend(ws, {
+            type: 'room:error',
+            code: 'INVALID_INPUT',
+            message: '準備状態の形式が不正です',
+          });
+          return;
+        }
+        this.handleSetReady(ws, msg.ready);
         return;
       case 'room:start':
         this.handleStartMatch(ws);
@@ -832,6 +999,17 @@ export class OnlineRoomManager {
     rawNickname: string,
     rawConfig?: Partial<OnlineRoomConfig>,
   ): void {
+    if (
+      typeof rawNickname !== 'string' ||
+      (rawConfig !== undefined && !isPlainObject(rawConfig))
+    ) {
+      safeSend(ws, {
+        type: 'room:error',
+        code: 'INVALID_INPUT',
+        message: 'ルーム作成パラメータの形式が不正です',
+      });
+      return;
+    }
     const nickname = sanitizeNickname(rawNickname);
     if (!nickname) {
       safeSend(ws, {
@@ -867,6 +1045,14 @@ export class OnlineRoomManager {
   }
 
   private handleRoomJoin(ws: WebSocket, rawCode: string, rawNickname: string): void {
+    if (typeof rawCode !== 'string' || typeof rawNickname !== 'string') {
+      safeSend(ws, {
+        type: 'room:error',
+        code: 'INVALID_INPUT',
+        message: '参加リクエストの形式が不正です',
+      });
+      return;
+    }
     const code = normalizeRoomCode(rawCode);
     const nickname = sanitizeNickname(rawNickname);
     if (!isValidRoomCode(code)) {
@@ -946,8 +1132,16 @@ export class OnlineRoomManager {
   }
 
   private handleRoomReconnect(ws: WebSocket, rawCode: string, seatToken: string): void {
+    if (typeof rawCode !== 'string' || typeof seatToken !== 'string') {
+      safeSend(ws, {
+        type: 'room:error',
+        code: 'INVALID_INPUT',
+        message: '再接続リクエストの形式が不正です',
+      });
+      return;
+    }
     const code = normalizeRoomCode(rawCode);
-    if (!isValidRoomCode(code) || typeof seatToken !== 'string' || seatToken.length < 16) {
+    if (!isValidRoomCode(code) || seatToken.length < 16) {
       safeSend(ws, {
         type: 'room:error',
         code: 'INVALID_TOKEN',
@@ -1001,6 +1195,17 @@ export class OnlineRoomManager {
     this.socketBindings.set(ws, { roomCode: code, absSeat: seat.absSeat });
     room.touchHumanActivity();
 
+    for (const [reqId, req] of Array.from(room.pendingRecoveries.entries())) {
+      if (req.targetAbsSeat === seat.absSeat) {
+        room.pendingRecoveries.delete(reqId);
+        this.recoverySockets.delete(req.ws);
+        safeSend(req.ws, {
+          type: 'room:recovery_denied',
+          message: '本人が元のセッションから再接続しました',
+        });
+      }
+    }
+
     safeSend(ws, {
       type: 'room:joined',
       roomCode: code,
@@ -1016,8 +1221,24 @@ export class OnlineRoomManager {
   }
 
   private handleRequestRecovery(ws: WebSocket, rawCode: string, rawNickname: string): void {
+    if (typeof rawCode !== 'string' || typeof rawNickname !== 'string') {
+      safeSend(ws, {
+        type: 'room:error',
+        code: 'INVALID_INPUT',
+        message: '復帰申請の形式が不正です',
+      });
+      return;
+    }
     const code = normalizeRoomCode(rawCode);
     const nickname = sanitizeNickname(rawNickname);
+    if (!isValidRoomCode(code) || !nickname) {
+      safeSend(ws, {
+        type: 'room:error',
+        code: 'INVALID_INPUT',
+        message: '合言葉およびニックネームを正しく入力してください',
+      });
+      return;
+    }
     const room = this.rooms.get(code);
     if (!room || room.destroyed) {
       safeSend(ws, {
@@ -1062,6 +1283,16 @@ export class OnlineRoomManager {
     const prev = this.recoverySockets.get(ws);
     if (prev) {
       this.rooms.get(prev.roomCode)?.pendingRecoveries.delete(prev.requestId);
+      this.recoverySockets.delete(ws);
+    }
+
+    if (room.pendingRecoveries.size >= this.maxPendingRecoveriesPerRoom) {
+      safeSend(ws, {
+        type: 'room:error',
+        code: 'RATE_LIMIT',
+        message: '復帰申請の保留件数が上限に達しています。しばらくしてからお試しください',
+      });
+      return;
     }
 
     const requestId = crypto.randomBytes(10).toString('hex');
@@ -1084,6 +1315,14 @@ export class OnlineRoomManager {
   }
 
   private handleRespondRecovery(ws: WebSocket, requestId: string, approve: boolean): void {
+    if (typeof requestId !== 'string' || !requestId || typeof approve !== 'boolean') {
+      safeSend(ws, {
+        type: 'room:error',
+        code: 'INVALID_INPUT',
+        message: '復帰応答パラメータの形式が不正です',
+      });
+      return;
+    }
     const binding = this.socketBindings.get(ws);
     if (!binding) return;
     const room = this.rooms.get(binding.roomCode);
@@ -1127,6 +1366,20 @@ export class OnlineRoomManager {
       return;
     }
 
+    // Prevent ghost socket bindings if applicant socket was connected to another room
+    this.detachSocketFromCurrentRoom(req.ws, true);
+
+    if (target.ws && target.ws !== req.ws) {
+      const oldWs = target.ws;
+      this.socketBindings.delete(oldWs);
+      target.ws = null;
+      try {
+        oldWs.close(4001, 'Replaced by recovery');
+      } catch {
+        // ignore
+      }
+    }
+
     if (target.graceTimer) {
       clearTimeout(target.graceTimer);
       target.graceTimer = null;
@@ -1150,6 +1403,14 @@ export class OnlineRoomManager {
   }
 
   private handleUpdateConfig(ws: WebSocket, patch: Partial<OnlineRoomConfig>): void {
+    if (!isPlainObject(patch)) {
+      safeSend(ws, {
+        type: 'room:error',
+        code: 'INVALID_INPUT',
+        message: 'ルール設定の形式が不正です',
+      });
+      return;
+    }
     const binding = this.socketBindings.get(ws);
     if (!binding) return;
     const room = this.rooms.get(binding.roomCode);
@@ -1262,6 +1523,14 @@ export class OnlineRoomManager {
   }
 
   private handleGamePrefs(ws: WebSocket, patch: Partial<SeatPrefs>): void {
+    if (!isPlainObject(patch)) {
+      safeSend(ws, {
+        type: 'room:error',
+        code: 'INVALID_INPUT',
+        message: '設定データの形式が不正です',
+      });
+      return;
+    }
     const binding = this.socketBindings.get(ws);
     if (!binding) return;
     const room = this.rooms.get(binding.roomCode);
@@ -1278,6 +1547,44 @@ export class OnlineRoomManager {
       type: 'room:state',
       room: room.buildClientRoomState(seat.absSeat, this.publicUrl),
     });
+
+    if (room.phase !== 'playing' || seat.connection !== 'connected') return;
+
+    if (room.activeSelfPrompt && room.activeSelfPrompt.seat === seat.absSeat) {
+      const legal = room.activeSelfPrompt.legal;
+      if (seat.prefs.autoWin && legal.canTsumo) {
+        this.resolveActiveSelfPrompt(room, seat.absSeat, { type: 'tsumo' });
+        return;
+      }
+      if (
+        seat.prefs.autoTsumogiri &&
+        !legal.canTsumo &&
+        !room.serverState?.isFromCall &&
+        !legal.canKyushu
+      ) {
+        const drawn = room.serverState?.players[seat.absSeat]?.drawnTile;
+        const tile =
+          (drawn && legal.discards.find((d) => d.uid === drawn.uid)) ??
+          legal.discards[legal.discards.length - 1];
+        if (tile) {
+          this.resolveActiveSelfPrompt(room, seat.absSeat, { type: 'discard', tile });
+        }
+      }
+      return;
+    }
+
+    if (
+      room.activeClaimPrompt &&
+      room.activeClaimPrompt.resolver.hasPendingSeat(seat.absSeat)
+    ) {
+      const entry = room.activeClaimPrompt.resolver.entries.get(seat.absSeat);
+      if (!entry) return;
+      if (seat.prefs.autoWin && entry.options.canRon) {
+        this.submitActiveClaimAction(room, seat.absSeat, { type: 'ron' });
+      } else if (seat.prefs.noCall && !entry.options.canRon) {
+        this.submitActiveClaimAction(room, seat.absSeat, { type: 'pass' });
+      }
+    }
   }
 
   // ==========================================================================
@@ -1545,10 +1852,9 @@ export class OnlineRoomManager {
 
   private runServerRoundEndSync(
     room: OnlineRoom,
-    st: GameState,
+    _st: GameState,
     result: RoundResult,
   ): Promise<void> {
-    if (st.gameOver) return Promise.resolve();
     return new Promise((resolve) => {
       if (room.destroyed) {
         resolve();
@@ -1641,14 +1947,57 @@ export class OnlineRoomManager {
     }
   }
 
-  private triggerImmediateCpuTakeoverIfWaiting(room: OnlineRoom, absSeat: number): void {
+  private resolveActiveSelfPrompt(
+    room: OnlineRoom,
+    actorSeat: number,
+    action: SelfAction,
+  ): void {
+    const active = room.activeSelfPrompt;
+    if (!active || active.seat !== actorSeat) return;
+    clearTimeout(active.timer);
+    room.promptSeq++;
+    room.activeSelfPrompt = null;
+    this.sendPromptClearToSeat(room, actorSeat);
+    this.broadcastTimers(room);
+    active.resolve(action);
+  }
+
+  private submitActiveClaimAction(
+    room: OnlineRoom,
+    actorSeat: number,
+    action: ClaimAction,
+  ): void {
+    const active = room.activeClaimPrompt;
+    if (!active || !active.resolver.hasPendingSeat(actorSeat)) return;
+    const resolved = active.resolver.submit(actorSeat, action);
+    this.sendPromptClearToSeat(room, actorSeat);
+
+    if (resolved) {
+      clearTimeout(active.timer);
+      room.promptSeq++;
+      room.activeClaimPrompt = null;
+      for (const ps of active.clientPrompts.keys()) {
+        this.sendPromptClearToSeat(room, ps);
+      }
+      this.broadcastTimers(room);
+      active.resolve(active.resolver.finalizeWithPasses());
+    } else {
+      this.broadcastTimers(room);
+    }
+  }
+
+  private triggerImmediateCpuTakeoverIfWaiting(
+    room: OnlineRoom,
+    absSeat: number,
+    immediate = false,
+  ): void {
     if (room.destroyed || !room.serverState) return;
     const st = room.serverState;
 
     if (room.activeSelfPrompt && room.activeSelfPrompt.seat === absSeat) {
       const seq = room.activeSelfPrompt.promptSeq;
       const legal = room.activeSelfPrompt.legal;
-      setTimeout(() => {
+      const runTakeoverSelf = () => {
         if (
           room.destroyed ||
           !room.activeSelfPrompt ||
@@ -1658,13 +2007,13 @@ export class OnlineRoomManager {
         }
         const s = room.seats[absSeat];
         if (!s || s.connection !== 'cpu_takeover') return;
-        clearTimeout(room.activeSelfPrompt.timer);
-        room.promptSeq++;
-        const active = room.activeSelfPrompt;
-        room.activeSelfPrompt = null;
-        this.broadcastTimers(room);
-        active.resolve(decideSelfAction(st, absSeat, legal));
-      }, this.cpuTakeoverTriggerDelayMs);
+        this.resolveActiveSelfPrompt(room, absSeat, decideSelfAction(st, absSeat, legal));
+      };
+      if (immediate || this.cpuTakeoverTriggerDelayMs <= 0) {
+        runTakeoverSelf();
+      } else {
+        setTimeout(runTakeoverSelf, this.cpuTakeoverTriggerDelayMs);
+      }
       return;
     }
 
@@ -1675,7 +2024,7 @@ export class OnlineRoomManager {
       const seq = room.activeClaimPrompt.promptSeq;
       const entry = room.activeClaimPrompt.resolver.entries.get(absSeat);
       if (!entry) return;
-      setTimeout(() => {
+      const runTakeoverClaim = () => {
         if (
           room.destroyed ||
           !room.activeClaimPrompt ||
@@ -1686,31 +2035,38 @@ export class OnlineRoomManager {
         const s = room.seats[absSeat];
         if (!s || s.connection !== 'cpu_takeover') return;
         const cpuAct = decideClaimAction(st, absSeat, entry.options);
-        const resolved = room.activeClaimPrompt.resolver.submit(absSeat, cpuAct);
-        if (resolved) {
-          clearTimeout(room.activeClaimPrompt.timer);
-          room.promptSeq++;
-          const active = room.activeClaimPrompt;
-          room.activeClaimPrompt = null;
-          for (const ps of active.clientPrompts.keys()) {
-            this.sendPromptClearToSeat(room, ps);
-          }
-          this.broadcastTimers(room);
-          active.resolve(active.resolver.finalizeWithPasses());
-        } else {
-          this.broadcastTimers(room);
-        }
-      }, this.cpuTakeoverTriggerDelayMs);
+        this.submitActiveClaimAction(room, absSeat, cpuAct);
+      };
+      if (immediate || this.cpuTakeoverTriggerDelayMs <= 0) {
+        runTakeoverClaim();
+      } else {
+        setTimeout(runTakeoverClaim, this.cpuTakeoverTriggerDelayMs);
+      }
     }
   }
 
   private handleGameAction(ws: WebSocket, payload: ClientActionPayload): void {
+    if (
+      !isPlainObject(payload) ||
+      typeof payload.promptSeq !== 'number' ||
+      !Number.isFinite(payload.promptSeq) ||
+      typeof payload.actionType !== 'string'
+    ) {
+      safeSend(ws, {
+        type: 'room:error',
+        code: 'INVALID_INPUT',
+        message: 'アクションペイロードの形式が不正です',
+      });
+      return;
+    }
     const binding = this.socketBindings.get(ws);
-    if (!binding || !payload || typeof payload.promptSeq !== 'number') return;
+    if (!binding) return;
     const room = this.rooms.get(binding.roomCode);
     if (!room || room.destroyed || room.phase !== 'playing') return;
 
     const actorSeat = binding.absSeat;
+    const seat = room.seats[actorSeat];
+    if (!seat || seat.kind !== 'human' || seat.connection === 'cpu_takeover') return;
     room.touchHumanActivity();
 
     // Case 1: Active Self Prompt
@@ -1723,14 +2079,7 @@ export class OnlineRoomManager {
       const validated = this.validateSelfAction(payload, legal);
       if (!validated) return;
 
-      // Race-condition-free synchronous cancel & sequence increment
-      clearTimeout(room.activeSelfPrompt.timer);
-      room.promptSeq++;
-      const active = room.activeSelfPrompt;
-      room.activeSelfPrompt = null;
-      this.sendPromptClearToSeat(room, actorSeat);
-      this.broadcastTimers(room);
-      active.resolve(validated);
+      this.resolveActiveSelfPrompt(room, actorSeat, validated);
       return;
     }
 
@@ -1747,22 +2096,7 @@ export class OnlineRoomManager {
       const validated = this.validateClaimAction(payload, entry.options, optMap);
       if (!validated) return;
 
-      const resolved = room.activeClaimPrompt.resolver.submit(actorSeat, validated);
-      this.sendPromptClearToSeat(room, actorSeat);
-
-      if (resolved) {
-        clearTimeout(room.activeClaimPrompt.timer);
-        room.promptSeq++;
-        const active = room.activeClaimPrompt;
-        room.activeClaimPrompt = null;
-        for (const ps of active.clientPrompts.keys()) {
-          this.sendPromptClearToSeat(room, ps);
-        }
-        this.broadcastTimers(room);
-        active.resolve(active.resolver.finalizeWithPasses());
-      } else {
-        this.broadcastTimers(room);
-      }
+      this.submitActiveClaimAction(room, actorSeat, validated);
     }
   }
 

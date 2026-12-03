@@ -24,6 +24,7 @@ export interface DiscardTrajectoryInput {
   startY: number;
   startZ: number;
   startRotX: number;
+  startRotY: number;
   startScale: number;
   targetX: number;
   targetY: number;
@@ -124,7 +125,7 @@ export function stepSmoothDamp(
   let nextValue = clampedTarget + (change + temp) * exp;
 
   // Prevent overshooting the target on large time steps
-  if ((originalTo - current > 0) === (nextValue > originalTo)) {
+  if (originalTo !== current && (originalTo - current > 0) === (nextValue > originalTo)) {
     nextValue = originalTo;
     nextVelocity = 0;
   }
@@ -284,7 +285,10 @@ export function sampleDiscardTrajectory(
 
   const pitchFollowThrough = input.reducedMotion ? 0 : Math.sin(u * Math.PI) * 0.08;
   const rotX = input.startRotX * (1 - easeOutCubic(u)) + pitchFollowThrough;
-  const rotY = input.targetRotY * rotYEase;
+  let deltaRotY = input.targetRotY - input.startRotY;
+  while (deltaRotY > Math.PI) deltaRotY -= Math.PI * 2;
+  while (deltaRotY <= -Math.PI) deltaRotY += Math.PI * 2;
+  const rotY = input.startRotY + deltaRotY * rotYEase;
 
   const bankMag = input.reducedMotion
     ? 0

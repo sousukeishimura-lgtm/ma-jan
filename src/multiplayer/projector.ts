@@ -205,7 +205,7 @@ export function projectGameStateForSeat(
       isDoubleRiichi: p.isDoubleRiichi,
       isTempFuriten: rel === 0 ? p.isTempFuriten : false,
       isRiichiFuriten: rel === 0 ? p.isRiichiFuriten : false,
-      riichiDiscardsSnapshot: rel === 0 ? p.riichiDiscardsSnapshot : -1,
+      riichiDiscardsSnapshot: p.riichiDiscardsSnapshot,
       firstTurnUninterrupted: p.firstTurnUninterrupted,
       riichiSidewaysPending: p.riichiSidewaysPending,
     };

@@ -131,6 +131,7 @@ export async function fetchOnlineServerConfig(): Promise<OnlineServerConfigInfo>
 // ============================================================================
 
 export type WsConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
+export const MAX_RECONNECT_ATTEMPTS = 10;
 
 export interface OnlineClientCallbacks {
   onStatusChange?: (status: WsConnectionStatus) => void;
@@ -275,6 +276,7 @@ export class OnlineClientAdapter {
         if (this.ws !== ws) return;
         this.ws = null;
         if (this.manualClose || !this.activeSession) {
+          this.pendingOnOpen = [];
           this.setStatus('disconnected');
           return;
         }
@@ -297,9 +299,18 @@ export class OnlineClientAdapter {
 
   private scheduleAutoReconnect(): void {
     if (!this.activeSession || this.manualClose) return;
+    if (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+      this.clearReconnectTimer();
+      this.setStatus('disconnected');
+      this.cb.onRoomError?.(
+        'CONNECTION_FAILED',
+        'サーバーへの再接続に失敗しました',
+      );
+      return;
+    }
     this.setStatus('reconnecting');
     const delay = Math.min(5000, 600 * Math.pow(2, this.reconnectAttempts));
-    this.reconnectAttempts = Math.min(this.reconnectAttempts + 1, 6);
+    this.reconnectAttempts += 1;
     this.clearReconnectTimer();
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
@@ -337,6 +348,9 @@ export class OnlineClientAdapter {
       }
 
       case 'room:state':
+        if (msg.room.phase === 'lobby') {
+          this.lastStateVersion = 0;
+        }
         this.cb.onRoomState?.(msg.room);
         return;
 
@@ -367,7 +381,7 @@ export class OnlineClientAdapter {
         return;
 
       case 'game:snapshot':
-        if (msg.stateVersion < this.lastStateVersion) return;
+        if (msg.stateVersion !== 1 && msg.stateVersion < this.lastStateVersion) return;
         this.lastStateVersion = msg.stateVersion;
         this.cb.onGameSnapshot?.({
           stateVersion: msg.stateVersion,
@@ -464,12 +478,10 @@ export class OnlineClientAdapter {
   }
 
   startMatch(): void {
-    this.lastStateVersion = 0;
     this.sendRaw({ type: 'room:start' });
   }
 
   rematch(): void {
-    this.lastStateVersion = 0;
     this.sendRaw({ type: 'room:rematch' });
   }
 
@@ -488,6 +500,7 @@ export class OnlineClientAdapter {
   leaveRoom(): void {
     this.activeSession = null;
     this.lastStateVersion = 0;
+    this.reconnectAttempts = 0;
     clearSavedOnlineSession();
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.sendRaw({ type: 'room:leave' });
@@ -497,6 +510,7 @@ export class OnlineClientAdapter {
 
   disconnect(): void {
     this.manualClose = true;
+    this.reconnectAttempts = 0;
     this.clearReconnectTimer();
     this.pendingOnOpen = [];
     if (this.ws) {

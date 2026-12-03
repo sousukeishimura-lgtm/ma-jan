@@ -43,7 +43,17 @@ import {
   loadStats,
   recordGameStats,
   savePrefs,
+  saveStats,
 } from './mahjong/runtime';
+import type { User } from 'firebase/auth';
+import {
+  googleSignIn,
+  initAuth,
+  invalidateAccessToken,
+  logout as googleSignOut,
+} from './drive/auth';
+import type { CloudSyncPayload } from './drive/driveSync';
+import { DriveSyncModal } from './components/DriveSyncModal';
 import {
   CameraPreset,
   HumanHandInteractionState,
@@ -295,8 +305,14 @@ export default function App() {
   const [showStats, setShowStats] = useState(false);
   const [showRules, setShowRules] = useState(false);
   const [showPractice, setShowPractice] = useState(false);
+  const [showDriveSync, setShowDriveSync] = useState(false);
   const showRulesRef = useRef(false);
   const showPracticeRef = useRef(false);
+  const showDriveSyncRef = useRef(false);
+  const [driveUser, setDriveUser] = useState<User | null>(null);
+  const [driveAccessToken, setDriveAccessToken] = useState<string | null>(null);
+  const [driveNeedsAuth, setDriveNeedsAuth] = useState(true);
+  const [driveSigningIn, setDriveSigningIn] = useState(false);
   const [isPracticeMatch, setIsPracticeMatch] = useState(false);
   const isPracticeMatchRef = useRef(false);
   const [lastDiscardFeedback, setLastDiscardFeedback] = useState<DiscardFeedback | null>(null);
@@ -385,6 +401,26 @@ export default function App() {
   useEffect(() => {
     showPracticeRef.current = showPractice;
   }, [showPractice]);
+
+  useEffect(() => {
+    showDriveSyncRef.current = showDriveSync;
+  }, [showDriveSync]);
+
+  useEffect(() => {
+    const unsubscribe = initAuth(
+      (user, token) => {
+        setDriveUser(user);
+        setDriveAccessToken(token);
+        setDriveNeedsAuth(false);
+      },
+      (user) => {
+        setDriveUser(user);
+        setDriveAccessToken(null);
+        setDriveNeedsAuth(true);
+      },
+    );
+    return () => unsubscribe();
+  }, []);
 
   useEffect(() => {
     isPracticeMatchRef.current = isPracticeMatch;
@@ -1521,6 +1557,58 @@ export default function App() {
     savePrefs({ tempo: nextTempo });
   }, []);
 
+  const handleGoogleSignIn = useCallback(async (): Promise<string | null> => {
+    setDriveSigningIn(true);
+    try {
+      const result = await googleSignIn();
+      setDriveUser(result.user);
+      setDriveAccessToken(result.accessToken);
+      setDriveNeedsAuth(false);
+      return result.accessToken;
+    } finally {
+      setDriveSigningIn(false);
+    }
+  }, []);
+
+  const handleGoogleSignOut = useCallback(async (): Promise<void> => {
+    await googleSignOut();
+    setDriveUser(null);
+    setDriveAccessToken(null);
+    setDriveNeedsAuth(true);
+  }, []);
+
+  const handleDriveTokenExpired = useCallback(() => {
+    invalidateAccessToken();
+    setDriveAccessToken(null);
+    setDriveNeedsAuth(true);
+  }, []);
+
+  const handleApplySyncedProfile = useCallback(
+    (payload: CloudSyncPayload) => {
+      saveStats(payload.stats);
+      setStats(payload.stats);
+
+      const nextVol = payload.prefs.volume;
+      const nextMuted = payload.prefs.muted;
+      const nextTempo = payload.prefs.tempo;
+
+      audio.setVolume(nextVol);
+      audio.setMuted(nextMuted);
+      setVolume(nextVol);
+      setMuted(nextMuted);
+
+      tempoRef.current = nextTempo;
+      setTempo(nextTempo);
+      engineRef.current?.setTempo(nextTempo);
+      sceneRef.current?.setTempo(nextTempo);
+
+      savePrefs({ volume: nextVol, muted: nextMuted, tempo: nextTempo });
+      setMode(payload.prefs.mode);
+      setAiLevel(payload.prefs.aiLevel);
+    },
+    [],
+  );
+
   const toggleNoCall = useCallback(
     (v: boolean) => {
       setNoCall(v);
@@ -1639,6 +1727,12 @@ export default function App() {
         return;
       }
 
+      if (ev.key === 'Escape' && showDriveSyncRef.current) {
+        ev.preventDefault();
+        setShowDriveSync(false);
+        return;
+      }
+
       if (ev.key === 'Escape' && showPracticeRef.current) {
         ev.preventDefault();
         setShowPractice(false);
@@ -1661,6 +1755,7 @@ export default function App() {
         if (
           (ev.key === 'Enter' || ev.key === ' ') &&
           !showStats &&
+          !showDriveSyncRef.current &&
           !showRulesRef.current &&
           !showPracticeRef.current &&
           !onlineEntryOpenRef.current &&
@@ -1672,7 +1767,7 @@ export default function App() {
         return;
       }
 
-      if (showRulesRef.current || showPracticeRef.current) return;
+      if (showRulesRef.current || showPracticeRef.current || showDriveSyncRef.current) return;
 
       if (ev.key === 'Escape' || ev.key === 'p' || ev.key === 'P') {
         if (roundResultModal) return;
@@ -1837,6 +1932,8 @@ export default function App() {
           onOpenPractice={() => setShowPractice(true)}
           onOpenRules={() => setShowRules(true)}
           onOpenStats={() => setShowStats(true)}
+          onOpenDriveSync={() => setShowDriveSync(true)}
+          driveConnected={Boolean(driveAccessToken && !driveNeedsAuth)}
         />
       )}
 
@@ -2073,6 +2170,10 @@ export default function App() {
         <StatsModal
           stats={stats}
           onReset={setStats}
+          onOpenDriveSync={() => {
+            setShowStats(false);
+            setShowDriveSync(true);
+          }}
           onClose={() => setShowStats(false)}
         />
       )}
@@ -2089,6 +2190,27 @@ export default function App() {
             startNewGame({ practice: true, practiceMode: pMode, practiceAiLevel: pAi })
           }
           onClose={() => setShowPractice(false)}
+        />
+      )}
+
+      {/* Google Drive Sync Modal */}
+      {showDriveSync && (
+        <DriveSyncModal
+          user={driveUser}
+          accessToken={driveAccessToken}
+          needsAuth={driveNeedsAuth}
+          isSigningIn={driveSigningIn}
+          stats={stats}
+          volume={volume}
+          muted={muted}
+          tempo={tempo}
+          mode={mode}
+          aiLevel={aiLevel}
+          onGoogleSignIn={handleGoogleSignIn}
+          onSignOut={handleGoogleSignOut}
+          onTokenExpired={handleDriveTokenExpired}
+          onApplySyncedProfile={handleApplySyncedProfile}
+          onClose={() => setShowDriveSync(false)}
         />
       )}
     </main>

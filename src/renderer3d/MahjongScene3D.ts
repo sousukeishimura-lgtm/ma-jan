@@ -345,11 +345,15 @@ interface HandUidMotionSnapshot {
   vy: number;
   vz: number;
   vRotX: number;
+  rihaiArcAgeSec: number;
+  rihaiArcDurSec: number;
+  rihaiShiftDist: number;
 }
 
 interface ActiveTween {
   cancelled: boolean;
   resolve: () => void;
+  cleanup?: () => void;
 }
 
 interface ActiveDiscardAnim {
@@ -546,6 +550,14 @@ export class MahjongScene3D {
   private dragonRibbonDur = 1.65;
   private dragonRibbonPeakOpacity = 0.85;
   private lastReportedHandSafeBottomPx = -1;
+  private lastSafeCamPosX = NaN;
+  private lastSafeCamPosY = NaN;
+  private lastSafeCamPosZ = NaN;
+  private lastSafeCamLookX = NaN;
+  private lastSafeCamLookY = NaN;
+  private lastSafeCamLookZ = NaN;
+  private lastSafeCamAspect = NaN;
+  private lastSafeViewportH = -1;
 
   // Damped camera recoil / zoom + FOV punch (hover-locked & exact restore)
   private camPunchAge = 99;
@@ -565,6 +577,10 @@ export class MahjongScene3D {
   private pointerLeaveHandler: (() => void) | null = null;
   private pointerDownHandler: ((ev: PointerEvent) => void) | null = null;
   private visibilityHandler: (() => void) | null = null;
+  private contextLostHandler: ((ev: Event) => void) | null = null;
+  private reducedMotion = false;
+  private reducedMotionMql: MediaQueryList | null = null;
+  private reducedMotionHandler: ((ev: MediaQueryListEvent) => void) | null = null;
 
   // State & visual flags
   private highlightTileId = -1;
@@ -587,12 +603,35 @@ export class MahjongScene3D {
     this.container = container;
     this.callbacks = callbacks;
     this.isSoftwareGl = detectSoftwareGl();
+    this.reducedMotion = detectReducedMotion();
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      try {
+        this.reducedMotionMql = window.matchMedia('(prefers-reduced-motion: reduce)');
+        this.reducedMotion = this.reducedMotionMql.matches;
+        this.reducedMotionHandler = (ev: MediaQueryListEvent) => {
+          this.reducedMotion = ev.matches;
+        };
+        if (typeof this.reducedMotionMql.addEventListener === 'function') {
+          this.reducedMotionMql.addEventListener('change', this.reducedMotionHandler);
+        } else if (typeof this.reducedMotionMql.addListener === 'function') {
+          this.reducedMotionMql.addListener(this.reducedMotionHandler);
+        }
+      } catch {
+        this.reducedMotionMql = null;
+        this.reducedMotionHandler = null;
+      }
+    }
 
     try {
       this.initThree();
       this.enabled = true;
     } catch (err) {
       this.enabled = false;
+      try {
+        this.dispose();
+      } catch {
+        // ignore partial-init disposal errors
+      }
       this.callbacks.onFallback?.(err instanceof Error ? err.message : String(err));
     }
   }
@@ -628,12 +667,13 @@ export class MahjongScene3D {
     this.renderer.domElement.style.height = '100%';
     this.renderer.domElement.style.touchAction = 'none';
 
-    this.renderer.domElement.addEventListener('webglcontextlost', (ev) => {
+    this.contextLostHandler = (ev: Event) => {
       ev.preventDefault();
       this.cancelAnimations();
       this.enabled = false;
       this.callbacks.onFallback?.('webglcontextlost');
-    });
+    };
+    this.renderer.domElement.addEventListener('webglcontextlost', this.contextLostHandler);
 
     // Balanced studio environment map (calibrated low on tiles, warm on patinated brass)
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -1394,7 +1434,7 @@ export class MahjongScene3D {
     _vfxDummy.updateMatrix();
     _vfxColor.setHex(0xf3cf72);
     for (let i = 0; i < VFX_PARTICLE_POOL_SIZE; i++) {
-      this.leafAge[i] = 99;
+      this.leafAge[i] = -1;
       this.leafLife[i] = 1;
       this.leafMesh.setMatrixAt(i, _vfxDummy.matrix);
       this.leafMesh.setColorAt(i, _vfxColor);
@@ -1726,7 +1766,7 @@ export class MahjongScene3D {
     const toSpawn = Math.min(count, VFX_PARTICLE_POOL_SIZE);
     let spawned = 0;
     for (let i = 0; i < VFX_PARTICLE_POOL_SIZE && spawned < toSpawn; i++) {
-      if (this.leafAge[i] < this.leafLife[i] && spawned < toSpawn) {
+      if (this.leafAge[i] >= 0 && this.leafAge[i] < this.leafLife[i]) {
         continue;
       }
       this.initLeafSlot(i, originX, originZ, palette, spreadSpeed, upSpeed, swirlSpeed);
@@ -1814,7 +1854,35 @@ export class MahjongScene3D {
       return { x: cpuDraw.x, z: cpuDraw.z };
     }
 
-    // Ron / Chankan: locate loser's latest discard tile on the river
+    if (target.winType === 'chankan') {
+      const loserSeat =
+        target.loserSeat >= 0 ? target.loserSeat : this.lastState?.lastDiscard?.seat ?? -1;
+      if (loserSeat >= 0) {
+        const melds = this.lastState?.players[loserSeat]?.melds ?? [];
+        const laneZ = loserSeat === 0 ? 6.95 : 7.35;
+        if (melds.length > 0) {
+          let targetMeldIdx = melds.length - 1;
+          for (let m = melds.length - 1; m >= 0; m--) {
+            if (
+              melds[m].type === 'kakan' ||
+              (typeof target.winTileUid === 'number' &&
+                melds[m].tiles.some((t) => t.uid === target.winTileUid))
+            ) {
+              targetMeldIdx = m;
+              break;
+            }
+          }
+          const lx = Math.max(-4.5, (loserSeat === 0 ? 6.2 : 5.6) - targetMeldIdx * 2.5);
+          const wp = seatLocalToWorld(loserSeat, lx, laneZ);
+          return { x: wp.x, z: wp.z };
+        }
+        const fallback = seatLocalToWorld(loserSeat, 0, laneZ);
+        return { x: fallback.x, z: fallback.z };
+      }
+      return { x: 0, z: 0 };
+    }
+
+    // Ron: locate loser's latest discard tile on the river
     const loserSeat = target.loserSeat >= 0 ? target.loserSeat : this.lastState?.lastDiscard?.seat ?? -1;
     if (loserSeat >= 0 && this.lastState) {
       const discards = this.lastState.players[loserSeat]?.discards;
@@ -1903,7 +1971,7 @@ export class MahjongScene3D {
     },
   ): void {
     if (!this.enabled) return;
-    const reduced = opts?.reducedMotion ?? detectReducedMotion();
+    const reduced = opts?.reducedMotion ?? this.reducedMotion;
     const fast = this.tempo === 'fast';
     const seatOrigin = seatLocalToWorld(seat, 0, 2.2);
 
@@ -2326,7 +2394,7 @@ export class MahjongScene3D {
       _vfxDummy.scale.setScalar(0);
       _vfxDummy.updateMatrix();
       for (let i = 0; i < VFX_PARTICLE_POOL_SIZE; i++) {
-        this.leafAge[i] = 99;
+        this.leafAge[i] = -1;
         this.leafMesh.setMatrixAt(i, _vfxDummy.matrix);
       }
       this.leafMesh.instanceMatrix.needsUpdate = true;
@@ -2522,12 +2590,37 @@ export class MahjongScene3D {
     const savedPosX = this.camera.position.x;
     const savedPosY = this.camera.position.y;
     const savedPosZ = this.camera.position.z;
+    const aspect = this.camera.aspect;
+
+    if (
+      !includeTargetCamera &&
+      this.lastReportedHandSafeBottomPx >= 0 &&
+      this.lastSafeViewportH === h &&
+      Math.abs(savedPosX - this.lastSafeCamPosX) <= 1e-4 &&
+      Math.abs(savedPosY - this.lastSafeCamPosY) <= 1e-4 &&
+      Math.abs(savedPosZ - this.lastSafeCamPosZ) <= 1e-4 &&
+      Math.abs(this.camLookCurrent.x - this.lastSafeCamLookX) <= 1e-4 &&
+      Math.abs(this.camLookCurrent.y - this.lastSafeCamLookY) <= 1e-4 &&
+      Math.abs(this.camLookCurrent.z - this.lastSafeCamLookZ) <= 1e-4 &&
+      Math.abs(aspect - this.lastSafeCamAspect) <= 1e-4
+    ) {
+      return;
+    }
+
+    this.lastSafeCamPosX = savedPosX;
+    this.lastSafeCamPosY = savedPosY;
+    this.lastSafeCamPosZ = savedPosZ;
+    this.lastSafeCamLookX = this.camLookCurrent.x;
+    this.lastSafeCamLookY = this.camLookCurrent.y;
+    this.lastSafeCamLookZ = this.camLookCurrent.z;
+    this.lastSafeCamAspect = aspect;
+    this.lastSafeViewportH = h;
 
     // Always measure the currently rendered camera pose so HUD never overlaps tiles while transitioning
     let safeBottom = this.projectHandSafeBottomForCamera(h);
 
     if (includeTargetCamera) {
-      const { pos, look } = this.getTargetCameraVectors(this.camera.aspect);
+      const { pos, look } = this.getTargetCameraVectors(aspect);
       this.camera.position.copy(pos);
       this.camera.lookAt(look);
       const targetSafeBottom = this.projectHandSafeBottomForCamera(h);
@@ -2727,19 +2820,27 @@ export class MahjongScene3D {
 
   public getRiverSlotTransform(
     seat: number,
-    discards: Array<{ isRiichiDeclare: boolean }>,
+    discards: Array<{ isRiichiDeclare: boolean; calledBy?: number | null }>,
     targetIdx: number,
     isTargetSideways: boolean,
   ): { x: number; y: number; z: number; rotY: number } {
-    const row = targetIdx < 6 ? 0 : targetIdx < 12 ? 1 : 2;
+    const visibleBefore: Array<{ isRiichiDeclare: boolean }> = [];
+    const limit = Math.min(targetIdx, discards.length);
+    for (let i = 0; i < limit; i++) {
+      const rec = discards[i];
+      if (rec && rec.calledBy !== undefined && rec.calledBy !== null) continue;
+      visibleBefore.push(rec);
+    }
+    const visualIdx = visibleBefore.length;
+    const row = visualIdx < 6 ? 0 : visualIdx < 12 ? 1 : 2;
     const rowStart = row === 0 ? 0 : row === 1 ? 6 : 12;
     const gap = 0.045;
     const startX = -2.25;
     const baseZ = 2.65 + row * (TH + 0.065);
 
     let cursorX = startX;
-    for (let i = rowStart; i < targetIdx; i++) {
-      const rec = discards[i];
+    for (let i = rowStart; i < visualIdx; i++) {
+      const rec = visibleBefore[i];
       const w = rec && rec.isRiichiDeclare ? TH : TW;
       cursorX += w + gap;
     }
@@ -2858,7 +2959,7 @@ export class MahjongScene3D {
     if (!this.enabled || !st) return;
     const now = performance.now();
     const isRoundStart = extra?.event === 'round_start';
-    const reduced = detectReducedMotion();
+    const reduced = this.reducedMotion;
     this.lastState = st;
 
     if (isRoundStart) {
@@ -2973,7 +3074,10 @@ export class MahjongScene3D {
       }
     }
 
-    const visibleDoraCount = 1 + st.kanCount;
+    const visibleDoraCount =
+      typeof st.revealedDoraCount === 'number'
+        ? Math.max(1, Math.min(5, st.revealedDoraCount))
+        : Math.max(1, Math.min(5, 1 + st.kanCount));
     const deadWallGlobalMap = [
       134, 135, 132, 133,
       130, 128, 126, 124, 122,
@@ -2982,8 +3086,9 @@ export class MahjongScene3D {
     for (let di = 0; di < 14; di++) {
       if (di < st.kanCount) continue;
       const dSlot = mapWallIndexToSlot(st.dealer, deadWallGlobalMap[di]);
-      const isRevealedDora = di >= 4 && di < 4 + visibleDoraCount;
-      const dTile = isRevealedDora ? st.deadWall[di] : null;
+      const dCandidate = di >= 4 && di < 4 + visibleDoraCount ? st.deadWall[di] : null;
+      const isRevealedDora = !!(dCandidate && dCandidate.id >= 0);
+      const dTile = isRevealedDora ? dCandidate : null;
       const tp = this.allocTableTile(dTile, isRevealedDora, isRevealedDora);
       if (!tp) break;
       tp.group.scale.set(0.85, WALL_SCALE_Y, 0.85);
@@ -3060,7 +3165,7 @@ export class MahjongScene3D {
     human: Player,
     isRoundStart = false,
     now = performance.now(),
-    reducedMotion = detectReducedMotion(),
+    reducedMotion = this.reducedMotion,
   ): void {
     const { standing: standingTiles, drawn: drawnTile } = splitPlayerHand(human);
 
@@ -3070,7 +3175,7 @@ export class MahjongScene3D {
     }));
     if (drawnTile) ordered.push({ tile: drawnTile, isDrawn: true });
 
-    // Capture exact live poses & velocities keyed by tile.uid BEFORE re-indexing slots
+    // Capture exact live poses, velocities & rihai arc state keyed by tile.uid BEFORE re-indexing slots
     this.handUidSnapshot.clear();
     if (!isRoundStart) {
       for (let i = 0; i < this.humanSlots.length; i++) {
@@ -3085,6 +3190,9 @@ export class MahjongScene3D {
             vy: prevSlot.velY,
             vz: prevSlot.velZ,
             vRotX: prevSlot.velRotX,
+            rihaiArcAgeSec: prevSlot.rihaiArcAgeSec,
+            rihaiArcDurSec: prevSlot.rihaiArcDurSec,
+            rihaiShiftDist: prevSlot.rihaiShiftDist,
           });
         }
       }
@@ -3170,6 +3278,10 @@ export class MahjongScene3D {
           slot.rihaiArcAgeSec = 0;
           slot.rihaiArcDurSec = 0;
           slot.rihaiShiftDist = 0;
+        } else {
+          slot.rihaiArcAgeSec = prev.rihaiArcAgeSec;
+          slot.rihaiArcDurSec = prev.rihaiArcDurSec;
+          slot.rihaiShiftDist = prev.rihaiShiftDist;
         }
       } else if (item.isDrawn) {
         // Fresh drawn tile descends softly into the right-hand tsumo position with subtle wrist roll
@@ -3204,6 +3316,15 @@ export class MahjongScene3D {
       slot.shadow.position.set(slot.curX + 0.03, 0.122, slot.curZ + 0.08);
     }
 
+    if (this.hoveredSlotIdx >= count) {
+      this.hoveredSlotIdx = -1;
+      if (this.renderer?.domElement) {
+        this.renderer.domElement.style.cursor = 'default';
+      }
+      this.setHighlightTileId(-1);
+      this.callbacks.onHoverTile?.(null);
+    }
+
     if (playHumanDrawCue) {
       audio.playDraw();
     }
@@ -3220,8 +3341,9 @@ export class MahjongScene3D {
     for (let m = 0; m < melds.length; m++) {
       const ml = melds[m];
       const meldKey = `meld:${seat}:${m}`;
-      const rel = (ml.from - seat + 4) % 4;
-      let sidewaysIdx = rel === 3 ? 0 : rel === 2 ? 1 : ml.tiles.length - 1;
+      const rel = (((ml.from - seat) % 4) + 4) % 4;
+      const baseLen = ml.type === 'kakan' ? ml.tiles.length - 1 : ml.tiles.length;
+      let sidewaysIdx = rel === 3 ? 0 : rel === 2 ? 1 : baseLen - 1;
       if (ml.type === 'ankan') sidewaysIdx = -1;
 
       const tilesToDraw = ml.tiles;
@@ -3304,12 +3426,17 @@ export class MahjongScene3D {
       const isDrawn = !!(player.drawnTile && player.drawnTile.uid === t.uid);
       const lx = startX + i * step + (isDrawn ? 0.26 : 0);
       const wp = seatLocalToWorld(seat, lx, zDist);
-      const tp = this.allocTableTile(t, this.openAllHands, this.openAllHands);
+      const showFace = this.openAllHands && t.id >= 0;
+      const tp = this.allocTableTile(t, showFace, showFace);
       if (!tp) break;
 
-      if (this.openAllHands) {
+      if (showFace) {
         tp.group.position.set(wp.x, TD * 0.5 + 0.018, wp.z);
         tp.group.rotation.set(0, wp.rotY, 0);
+        this.placeTileShadow(tp, wp.x, wp.z, wp.rotY, 1.0, 1.0);
+      } else if (this.openAllHands) {
+        tp.group.position.set(wp.x, TD * 0.5 + 0.018, wp.z);
+        tp.group.rotation.set(0, wp.rotY, Math.PI);
         this.placeTileShadow(tp, wp.x, wp.z, wp.rotY, 1.0, 1.0);
       } else {
         const baseY = TH * 0.5 + 0.018;
@@ -3336,30 +3463,46 @@ export class MahjongScene3D {
     }
   }
 
+  private removeActiveTween(tween: ActiveTween): void {
+    const idx = this.activeTweens.indexOf(tween);
+    if (idx >= 0) this.activeTweens.splice(idx, 1);
+  }
+
   public cancelAnimations(): void {
     if (this.activeDiscardAnim) {
-      window.clearTimeout(this.activeDiscardAnim.safetyTimer);
-      this.activeDiscardAnim.tween.cancelled = true;
-      this.activeDiscardAnim.tween.resolve();
+      const da = this.activeDiscardAnim;
       this.activeDiscardAnim = null;
+      window.clearTimeout(da.safetyTimer);
+      da.tween.cleanup?.();
+      if (!da.tween.cancelled) {
+        da.tween.cancelled = true;
+        da.tween.resolve();
+      }
     }
-    for (let i = 0; i < this.activeRiichiAnims.length; i++) {
-      const ra = this.activeRiichiAnims[i];
+    const riichiList = this.activeRiichiAnims.slice();
+    this.activeRiichiAnims.length = 0;
+    for (let i = 0; i < riichiList.length; i++) {
+      const ra = riichiList[i];
       window.clearTimeout(ra.safetyTimer);
       const stick = this.riichiSticks[ra.seat];
       if (stick) stick.position.set(ra.targetX, 0.055, ra.targetZ);
-      ra.tween.cancelled = true;
-      ra.tween.resolve();
-    }
-    this.activeRiichiAnims.length = 0;
-
-    for (let i = 0; i < this.activeTweens.length; i++) {
-      if (!this.activeTweens[i].cancelled) {
-        this.activeTweens[i].cancelled = true;
-        this.activeTweens[i].resolve();
+      ra.tween.cleanup?.();
+      if (!ra.tween.cancelled) {
+        ra.tween.cancelled = true;
+        ra.tween.resolve();
       }
     }
-    this.activeTweens = [];
+
+    const pendingTweens = this.activeTweens.slice();
+    this.activeTweens.length = 0;
+    for (let i = 0; i < pendingTweens.length; i++) {
+      const tw = pendingTweens[i];
+      tw.cleanup?.();
+      if (!tw.cancelled) {
+        tw.cancelled = true;
+        tw.resolve();
+      }
+    }
     this.tableMotionDescs.clear();
     this.boundTableAnims.length = 0;
     this.hiddenRiverKey = null;
@@ -3369,7 +3512,7 @@ export class MahjongScene3D {
   public animateEvent(event: VisualEvent, signal: AbortSignal | null): Promise<void> {
     if (!this.enabled || !event) return Promise.resolve();
     if (signal && signal.aborted) return Promise.resolve();
-    const reduced = detectReducedMotion();
+    const reduced = this.reducedMotion;
 
     if (event.type === 'discard' && this.lastState) {
       return this.animateDiscard(event, signal);
@@ -3426,37 +3569,45 @@ export class MahjongScene3D {
   }
 
   private waitMs(ms: number, signal: AbortSignal | null): Promise<void> {
+    if (signal && signal.aborted) return Promise.resolve();
     return new Promise((resolve) => {
-      const tween: ActiveTween = { cancelled: false, resolve };
-      this.activeTweens.push(tween);
-      const timer = window.setTimeout(() => {
+      let cleaned = false;
+      let timer = 0;
+      const onAbort = () => {
+        finish();
+      };
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        window.clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+        this.removeActiveTween(tween);
+      };
+      const finish = () => {
+        cleanup();
         if (!tween.cancelled) {
           tween.cancelled = true;
           resolve();
         }
-      }, ms);
+      };
+      const tween: ActiveTween = { cancelled: false, resolve, cleanup };
+      this.activeTweens.push(tween);
+      timer = window.setTimeout(finish, ms);
       if (signal) {
-        signal.addEventListener(
-          'abort',
-          () => {
-            window.clearTimeout(timer);
-            if (!tween.cancelled) {
-              tween.cancelled = true;
-              resolve();
-            }
-          },
-          { once: true },
-        );
+        signal.addEventListener('abort', onAbort, { once: true });
       }
     });
   }
 
   private finishDiscardAnim(anim: ActiveDiscardAnim, playAudioAndSettle: boolean, now: number): void {
     window.clearTimeout(anim.safetyTimer);
+    anim.tween.cleanup?.();
     if (this.activeDiscardAnim === anim) {
       this.activeDiscardAnim = null;
     }
-    this.proxyParts.group.visible = false;
+    if (this.proxyParts) {
+      this.proxyParts.group.visible = false;
+    }
     this.hiddenRiverKey = null;
     if (playAudioAndSettle) {
       audio.playDiscard();
@@ -3484,6 +3635,7 @@ export class MahjongScene3D {
 
   private finishRiichiAnim(anim: ActiveRiichiAnim): void {
     window.clearTimeout(anim.safetyTimer);
+    anim.tween.cleanup?.();
     const stick = this.riichiSticks[anim.seat];
     if (stick) {
       stick.position.set(anim.targetX, 0.055, anim.targetZ);
@@ -3559,9 +3711,13 @@ export class MahjongScene3D {
   private animateRiichiStick(seat: number, signal: AbortSignal | null): Promise<void> {
     const stick = this.riichiSticks[seat];
     if (!stick) return Promise.resolve();
-    const reduced = detectReducedMotion();
+    const reduced = this.reducedMotion;
     stick.visible = true;
     const target = seatLocalToWorld(seat, 0, 2.12);
+    if (signal && signal.aborted) {
+      stick.position.set(target.x, 0.055, target.z);
+      return Promise.resolve();
+    }
     const start = seatLocalToWorld(seat, 0, 4.4);
     const durMs = resolveTileMotionDurationMs('riichi_stick', this.tempo, reduced);
     const startMs = performance.now();
@@ -3569,7 +3725,22 @@ export class MahjongScene3D {
     stick.position.set(start.x, 0.055, start.z);
 
     return new Promise((resolve) => {
-      const tween: ActiveTween = { cancelled: false, resolve };
+      let cleaned = false;
+      let animRef: ActiveRiichiAnim | null = null;
+      const onAbort = () => {
+        if (!animRef) return;
+        const idx = this.activeRiichiAnims.indexOf(animRef);
+        if (idx >= 0) this.activeRiichiAnims.splice(idx, 1);
+        this.finishRiichiAnim(animRef);
+      };
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (animRef) window.clearTimeout(animRef.safetyTimer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+        this.removeActiveTween(tween);
+      };
+      const tween: ActiveTween = { cancelled: false, resolve, cleanup };
       this.activeTweens.push(tween);
 
       const anim: ActiveRiichiAnim = {
@@ -3585,6 +3756,7 @@ export class MahjongScene3D {
         safetyTimer: 0,
         signal,
       };
+      animRef = anim;
       // Background-tab deadlock guard: resolve cleanly if rAF pauses while tab is hidden
       anim.safetyTimer = window.setTimeout(() => {
         const idx = this.activeRiichiAnims.indexOf(anim);
@@ -3592,6 +3764,9 @@ export class MahjongScene3D {
         this.finishRiichiAnim(anim);
       }, durMs + 180);
 
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
       this.activeRiichiAnims.push(anim);
     });
   }
@@ -3601,8 +3776,8 @@ export class MahjongScene3D {
     signal: AbortSignal | null,
   ): Promise<void> {
     const st = this.lastState;
-    if (!st) return Promise.resolve();
-    const reduced = detectReducedMotion();
+    if (!st || (signal && signal.aborted)) return Promise.resolve();
+    const reduced = this.reducedMotion;
 
     // Flush any stale discard animation cleanly before launching the next
     if (this.activeDiscardAnim) {
@@ -3623,6 +3798,7 @@ export class MahjongScene3D {
     const startZ =
       sourceWorldPos?.z ?? (seat === 0 ? HAND_BASE_Z : seatLocalToWorld(seat, 0, 7.2).z);
     const startRotX = seat === 0 ? HAND_BASE_ROT_X : 0.4;
+    const startRotY = seatLocalToWorld(seat, 0, 0).rotY;
     const startScale = seat === 0 ? HAND_SCALE : 1.0;
 
     const key = tile.id + (tile.isRed ? 'r' : '');
@@ -3638,6 +3814,7 @@ export class MahjongScene3D {
       startY,
       startZ,
       startRotX,
+      startRotY,
       startScale,
       targetX: target.x,
       targetY: target.y,
@@ -3657,7 +3834,21 @@ export class MahjongScene3D {
     const startMs = performance.now();
 
     return new Promise((resolve) => {
-      const tween: ActiveTween = { cancelled: false, resolve };
+      let cleaned = false;
+      let animRef: ActiveDiscardAnim | null = null;
+      const onAbort = () => {
+        if (animRef && this.activeDiscardAnim === animRef) {
+          this.finishDiscardAnim(animRef, false, performance.now());
+        }
+      };
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (animRef) window.clearTimeout(animRef.safetyTimer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+        this.removeActiveTween(tween);
+      };
+      const tween: ActiveTween = { cancelled: false, resolve, cleanup };
       this.activeTweens.push(tween);
 
       const anim: ActiveDiscardAnim = {
@@ -3670,6 +3861,7 @@ export class MahjongScene3D {
         safetyTimer: 0,
         signal,
       };
+      animRef = anim;
       // Background-tab deadlock guard: resolve cleanly if rAF pauses while tab is hidden
       anim.safetyTimer = window.setTimeout(() => {
         if (this.activeDiscardAnim === anim) {
@@ -3677,6 +3869,9 @@ export class MahjongScene3D {
         }
       }, durMs + 180);
 
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
       this.activeDiscardAnim = anim;
     });
   }
@@ -3978,26 +4173,23 @@ export class MahjongScene3D {
     // Gold-leaf swirling vortex InstancedMesh particles (zero per-frame allocations)
     if (this.leafMesh && this.leafMesh.visible && this.activeLeafCount > 0) {
       let alive = 0;
+      let matrixDirty = false;
       for (let i = 0; i < VFX_PARTICLE_POOL_SIZE; i++) {
         const age = this.leafAge[i];
+        if (age < 0) continue;
         const life = this.leafLife[i];
-        if (age >= life) {
+        const nextAge = age + dt;
+        if (nextAge >= life) {
+          this.leafAge[i] = -1;
           _vfxDummy.position.set(0, -10, 0);
           _vfxDummy.scale.setScalar(0);
           _vfxDummy.updateMatrix();
           this.leafMesh.setMatrixAt(i, _vfxDummy.matrix);
+          matrixDirty = true;
           continue;
         }
-        const nextAge = age + dt;
         this.leafAge[i] = nextAge;
         const u = Math.min(nextAge / life, 1);
-        if (u >= 1) {
-          _vfxDummy.position.set(0, -10, 0);
-          _vfxDummy.scale.setScalar(0);
-          _vfxDummy.updateMatrix();
-          this.leafMesh.setMatrixAt(i, _vfxDummy.matrix);
-          continue;
-        }
         alive++;
         const i3 = i * 3;
         // Flutter drag + subtle ongoing tangential vortex acceleration + graceful drift
@@ -4026,8 +4218,11 @@ export class MahjongScene3D {
         _vfxDummy.scale.setScalar(Math.max(0.001, fadeScale));
         _vfxDummy.updateMatrix();
         this.leafMesh.setMatrixAt(i, _vfxDummy.matrix);
+        matrixDirty = true;
       }
-      this.leafMesh.instanceMatrix.needsUpdate = true;
+      if (matrixDirty) {
+        this.leafMesh.instanceMatrix.needsUpdate = true;
+      }
       if (alive === 0) {
         this.activeLeafCount = 0;
         this.leafMesh.visible = false;
@@ -4035,7 +4230,7 @@ export class MahjongScene3D {
     }
 
     // Critically-damped 2nd-order spring kinematics for the player's 3D hand + UID Rihai glide
-    const reduced = detectReducedMotion();
+    const reduced = this.reducedMotion;
     const tuning = getHandMotionTuning(this.tempo, reduced);
     const focusedIdx = this.interaction.focusedIndex;
     const activeHoverIdx =
@@ -4145,19 +4340,48 @@ export class MahjongScene3D {
       document.removeEventListener('visibilitychange', this.visibilityHandler);
       this.visibilityHandler = null;
     }
+    if (this.reducedMotionMql && this.reducedMotionHandler) {
+      if (typeof this.reducedMotionMql.removeEventListener === 'function') {
+        this.reducedMotionMql.removeEventListener('change', this.reducedMotionHandler);
+      } else if (typeof this.reducedMotionMql.removeListener === 'function') {
+        this.reducedMotionMql.removeListener(this.reducedMotionHandler);
+      }
+      this.reducedMotionMql = null;
+      this.reducedMotionHandler = null;
+    }
     const dom = this.renderer?.domElement;
     if (dom) {
-      if (this.pointerMoveHandler) dom.removeEventListener('pointermove', this.pointerMoveHandler);
-      if (this.pointerLeaveHandler) dom.removeEventListener('pointerleave', this.pointerLeaveHandler);
-      if (this.pointerDownHandler) dom.removeEventListener('pointerdown', this.pointerDownHandler);
+      if (this.pointerMoveHandler) {
+        dom.removeEventListener('pointermove', this.pointerMoveHandler);
+        this.pointerMoveHandler = null;
+      }
+      if (this.pointerLeaveHandler) {
+        dom.removeEventListener('pointerleave', this.pointerLeaveHandler);
+        this.pointerLeaveHandler = null;
+      }
+      if (this.pointerDownHandler) {
+        dom.removeEventListener('pointerdown', this.pointerDownHandler);
+        this.pointerDownHandler = null;
+      }
+      if (this.contextLostHandler) {
+        dom.removeEventListener('webglcontextlost', this.contextLostHandler);
+        this.contextLostHandler = null;
+      }
+      dom.parentElement?.removeChild(dom);
     }
     this.cancelAnimations();
     this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     this.lib?.dispose();
     this.envTex?.dispose();
+    this.envTex = null;
     for (const g of this.extraGeos) g.dispose();
     for (const m of this.extraMats) m.dispose();
     for (const t of this.extraTexs) t.dispose();
+    this.extraGeos.length = 0;
+    this.extraMats.length = 0;
+    this.extraTexs.length = 0;
+    this.renderer?.forceContextLoss?.();
     this.renderer?.dispose();
   }
 }

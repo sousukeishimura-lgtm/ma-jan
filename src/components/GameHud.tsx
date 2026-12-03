@@ -249,6 +249,8 @@ interface TitleOverlayProps {
   onOpenPractice: () => void;
   onOpenRules: () => void;
   onOpenStats: () => void;
+  onOpenDriveSync?: () => void;
+  driveConnected?: boolean;
 }
 
 const AI_LEVEL_OPTIONS: Array<{ value: number; label: string }> = [
@@ -267,6 +269,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onOpenPractice,
   onOpenRules,
   onOpenStats,
+  onOpenDriveSync,
+  driveConnected = false,
 }) => {
   return (
     <div className="fixed inset-0 z-20 flex flex-col items-center justify-center pointer-events-none bg-[radial-gradient(ellipse_at_50%_46%,rgba(5,10,8,0.42)_0%,rgba(5,10,8,0.52)_48%,rgba(3,7,6,0.76)_100%)] px-6">
@@ -397,6 +401,25 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           >
             戦績
           </button>
+          {onOpenDriveSync && (
+            <>
+              <span className="w-px h-3 bg-[#d9b25a]/30" aria-hidden="true" />
+              <button
+                type="button"
+                data-testid="open-drive-sync-btn"
+                onClick={onOpenDriveSync}
+                className="py-1.5 border-b border-transparent hover:border-[#d9b25a]/75 hover:text-[#f5dfa3] transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5"
+              >
+                {driveConnected && (
+                  <span
+                    aria-hidden="true"
+                    className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400"
+                  />
+                )}
+                ドライブ同期
+              </button>
+            </>
+          )}
         </div>
 
         {/* Bottom brass hairline */}

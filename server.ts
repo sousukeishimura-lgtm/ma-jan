@@ -11,6 +11,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+const MAX_WS_CONNECTIONS = Math.max(1, Number(process.env.MAX_WS_CONNECTIONS) || 256);
 const DIST_DIR = path.resolve(__dirname, 'dist');
 const IS_PROD =
   process.env.NODE_ENV === 'production' ||
@@ -71,15 +72,33 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    if (wss.clients.size >= MAX_WS_CONNECTIONS) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
     wss.handleUpgrade(req, socket, head, (ws) => {
       roomManager.attachSocket(ws);
     });
   });
 
+  let shuttingDown = false;
   const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const forceTimer = setTimeout(() => {
+      process.exit(1);
+    }, 3000);
+    forceTimer.unref?.();
+
     roomManager.shutdown();
     wss.close();
-    httpServer.close(() => process.exit(0));
+    httpServer.closeAllConnections?.();
+    httpServer.close(() => {
+      clearTimeout(forceTimer);
+      process.exit(0);
+    });
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);

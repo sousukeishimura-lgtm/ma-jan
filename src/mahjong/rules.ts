@@ -42,10 +42,20 @@ export function createMulberry32(seed: number): () => number {
   };
 }
 
-export function createFullDeck(useRedFives = true): Tile[] {
+export function isSanmaExcludedTileId(id: number): boolean {
+  return id >= 1 && id <= 7; // 2m..8m excluded in 3-player Mahjong
+}
+
+export function getNextDoraTileId(indicatorId: number, playerCount: 3 | 4 = 4): number {
+  if (playerCount === 3 && indicatorId === 0) return 8; // 1m indicator wraps to 9m in Sanma
+  return NEXT_TILE[indicatorId];
+}
+
+export function createFullDeck(useRedFives = true, playerCount: 3 | 4 = 4): Tile[] {
   const deck: Tile[] = [];
   let uid = 0;
   for (let id = 0; id < 34; id++) {
+    if (playerCount === 3 && isSanmaExcludedTileId(id)) continue;
     for (let copy = 0; copy < 4; copy++) {
       const isRed = useRedFives && !!RED_FIVE_IDS[id] && copy === 0;
       deck.push({ uid: uid++, id, isRed });
@@ -101,16 +111,24 @@ export function isGreenTile(id: number): boolean {
   return id === 19 || id === 20 || id === 21 || id === 23 || id === 25 || id === 32;
 }
 
-export function countTileDoraValue(tile: Tile, doraIndicators: Tile[]): number {
+export function countTileDoraValue(
+  tile: Tile,
+  doraIndicators: Tile[],
+  playerCount: 3 | 4 = 4,
+): number {
   let val = tile.isRed ? 1 : 0;
   for (let i = 0; i < doraIndicators.length; i++) {
-    if (NEXT_TILE[doraIndicators[i].id] === tile.id) val++;
+    if (getNextDoraTileId(doraIndicators[i].id, playerCount) === tile.id) val++;
   }
   return val;
 }
 
-export function isTileDora(tile: Tile, doraIndicators: Tile[]): boolean {
-  return countTileDoraValue(tile, doraIndicators) > 0;
+export function isTileDora(
+  tile: Tile,
+  doraIndicators: Tile[],
+  playerCount: 3 | 4 = 4,
+): boolean {
+  return countTileDoraValue(tile, doraIndicators, playerCount) > 0;
 }
 
 export function countDistinctYaochu(hand: Tile[]): number {
@@ -222,11 +240,34 @@ export function parseTiles(str: string): Tile[] {
 
 export interface WallSlot {
   side: number; // 0..3
-  stackIdx: number; // 0..16
+  stackIdx: number; // 0..16 (4p) or 0..13 (3p)
   tier: number; // 1 = upper, 0 = lower
 }
 
-export function mapWallIndexToSlot(dealerSeat: number, globalIdx: number): WallSlot {
+const SANMA_WALL_SIDE_LENGTHS = [28, 26, 28, 26] as const;
+const SANMA_WALL_SIDE_STARTS = [0, 28, 54, 82] as const;
+
+export function mapWallIndexToSlot(
+  dealerSeat: number,
+  globalIdx: number,
+  totalTiles = 136,
+): WallSlot {
+  if (totalTiles === 108) {
+    const startSide = ((dealerSeat % 4) + 4) % 4;
+    const breakOffset = (SANMA_WALL_SIDE_STARTS[startSide] + 6) % 108;
+    const slot = (breakOffset + globalIdx) % 108;
+    let side = 0;
+    for (let s = 3; s >= 0; s--) {
+      if (slot >= SANMA_WALL_SIDE_STARTS[s]) {
+        side = s;
+        break;
+      }
+    }
+    const inSide = slot - SANMA_WALL_SIDE_STARTS[side];
+    const stackIdx = Math.floor(inSide / 2);
+    const tier = inSide % 2 === 0 ? 1 : 0;
+    return { side, stackIdx, tier };
+  }
   const breakOffset = ((dealerSeat * 34) + 8) % 136;
   const slot = (breakOffset + globalIdx) % 136;
   const side = Math.floor(slot / 34);
@@ -236,18 +277,31 @@ export function mapWallIndexToSlot(dealerSeat: number, globalIdx: number): WallS
   return { side, stackIdx, tier };
 }
 
+export function getWallSideStacks(side: number, totalTiles = 136): number {
+  if (totalTiles === 108) {
+    return SANMA_WALL_SIDE_LENGTHS[((side % 4) + 4) % 4] / 2;
+  }
+  return 17;
+}
+
 // ============================================================================
 // 3. Game State & Pure Accessors
 // ============================================================================
 
 export type GameMode = 'tonpuu' | 'hanchan';
 
+export type PaoHonbaPayer = 'pao' | 'discarder';
+export type TieBreakerMode = 'kamicha' | 'split';
+
 export interface GameRules {
+  playerCount?: 3 | 4;
   mode: GameMode;
   initialScore: number;
   returnScore: number;
-  uma: [number, number, number, number];
+  uma: number[];
   redFives: boolean;
+  kitaDora?: boolean;
+  allowChi?: boolean;
   kuitan: boolean;
   atozuke: boolean;
   kiriageMangan: boolean;
@@ -256,11 +310,15 @@ export interface GameRules {
   agariYame: boolean;
   tenpaiYame: boolean;
   multiYakuman: boolean;
+  doubleYakuman: boolean;
   kazoeYakuman: boolean;
+  nagashiMangan: boolean;
   immediateKanDora: boolean;
   abortiveDraws: boolean;
   headBump: boolean;
   pao: boolean;
+  paoHonbaPayer: PaoHonbaPayer;
+  tieBreaker: TieBreakerMode;
 }
 
 export type MeldType = 'chi' | 'pon' | 'ankan' | 'minkan' | 'kakan';
@@ -292,6 +350,7 @@ export interface Player {
   hand: Tile[];
   drawnTile: Tile | null;
   melds: Meld[];
+  kitaTiles: Tile[];
   discards: DiscardRecord[];
   isRiichi: boolean;
   ippatsu: boolean;
@@ -301,6 +360,7 @@ export interface Player {
   riichiDiscardsSnapshot: number;
   firstTurnUninterrupted: boolean;
   riichiSidewaysPending: boolean;
+  riichiDoublePending?: boolean;
   pao: PaoState;
 }
 
@@ -310,6 +370,8 @@ export interface LastDiscardInfo {
   index?: number;
   isRiichiDeclare: boolean;
   isSideways?: boolean;
+  wasPendingRiichi?: boolean;
+  wasDoublePending?: boolean;
   isKakan: boolean;
   isAnkan?: boolean;
 }
@@ -332,9 +394,11 @@ export type RoundPhase =
   | 'TURN_START'
   | 'DRAW'
   | 'RINSHAN_DRAW'
+  | 'KITA_RINSHAN_DRAW'
   | 'SELF_ACTION_WAIT'
   | 'CHANKAN_CHECK'
   | 'ANKAN_CHANKAN_CHECK'
+  | 'KITA_CHANKAN_CHECK'
   | 'DISCARD_CLAIM_CHECK'
   | 'ROUND_END_CHECK';
 
@@ -349,9 +413,11 @@ export interface RoundWinner {
   name: string;
   hand: Tile[];
   melds: Meld[];
+  kitaTiles?: Tile[];
   winTile: Tile | null;
   score: ScoreResult;
   paoLiability?: PaoLiability;
+  paoLiabilities?: PaoLiability[];
 }
 
 export type RoundResult =
@@ -372,6 +438,7 @@ export type RoundResult =
       deltas: number[];
       dealerKept: boolean;
       isAbortive?: boolean;
+      nagashiSeats?: number[];
     };
 
 export interface GameState {
@@ -423,11 +490,14 @@ export interface CreateGameOptions {
 
 /** M-League Official Rules (Mリーグ公式ルール) */
 export const M_LEAGUE_RULES: GameRules = {
+  playerCount: 4,
   mode: 'hanchan',
   initialScore: 25000,
   returnScore: 30000,
   uma: [30, 10, -10, -30],
   redFives: true,
+  kitaDora: false,
+  allowChi: true,
   kuitan: true,
   atozuke: true,
   kiriageMangan: true,
@@ -436,16 +506,78 @@ export const M_LEAGUE_RULES: GameRules = {
   agariYame: false,
   tenpaiYame: false,
   multiYakuman: true,
+  doubleYakuman: false,
   kazoeYakuman: false,
+  nagashiMangan: false,
   immediateKanDora: false,
   abortiveDraws: false,
   headBump: true,
   pao: true,
+  paoHonbaPayer: 'pao',
+  tieBreaker: 'split',
+};
+
+/** Standard Dan Rules (雀魂・一般段位戦準拠) */
+export const STANDARD_DAN_RULES: GameRules = {
+  playerCount: 4,
+  mode: 'hanchan',
+  initialScore: 25000,
+  returnScore: 30000,
+  uma: [30, 10, -10, -30],
+  redFives: true,
+  kitaDora: false,
+  allowChi: true,
+  kuitan: true,
+  atozuke: true,
+  kiriageMangan: true,
+  doubleWindPairFu: 4,
+  tobi: true,
+  agariYame: true,
+  tenpaiYame: true,
+  multiYakuman: true,
+  doubleYakuman: true,
+  kazoeYakuman: true,
+  nagashiMangan: true,
+  immediateKanDora: true,
+  abortiveDraws: true,
+  headBump: false,
+  pao: true,
+  paoHonbaPayer: 'pao',
+  tieBreaker: 'kamicha',
+};
+
+/** 3-Player Sanma Rules (雀魂・一般三麻公式準拠: 108牌・北抜きドラ・チーなし・ツモ損・35,000点持ち40,000点返し) */
+export const SANMA_RULES: GameRules = {
+  playerCount: 3,
+  mode: 'hanchan',
+  initialScore: 35000,
+  returnScore: 40000,
+  uma: [20, 0, -20],
+  redFives: true,
+  kitaDora: true,
+  allowChi: false,
+  kuitan: true,
+  atozuke: true,
+  kiriageMangan: true,
+  doubleWindPairFu: 4,
+  tobi: true,
+  agariYame: true,
+  tenpaiYame: true,
+  multiYakuman: true,
+  doubleYakuman: true,
+  kazoeYakuman: true,
+  nagashiMangan: true,
+  immediateKanDora: true,
+  abortiveDraws: true,
+  headBump: false,
+  pao: true,
+  paoHonbaPayer: 'pao',
+  tieBreaker: 'kamicha',
 };
 
 export const DEFAULT_RULES: GameRules = {
   ...M_LEAGUE_RULES,
-  uma: [...M_LEAGUE_RULES.uma] as [number, number, number, number],
+  uma: [...M_LEAGUE_RULES.uma],
 };
 
 export function createPlayer(
@@ -462,6 +594,7 @@ export function createPlayer(
     hand: [],
     drawnTile: null,
     melds: [],
+    kitaTiles: [],
     discards: [],
     isRiichi: false,
     ippatsu: false,
@@ -471,17 +604,19 @@ export function createPlayer(
     riichiDiscardsSnapshot: -1,
     firstTurnUninterrupted: true,
     riichiSidewaysPending: false,
+    riichiDoublePending: false,
     pao: { daisangen: null, daisuushi: null },
   };
 }
 
 export function createGameState(options: CreateGameOptions = {}): GameState {
+  const playerCount: 3 | 4 = options.rules?.playerCount === 3 ? 3 : 4;
+  const baseRules = playerCount === 3 ? SANMA_RULES : DEFAULT_RULES;
   const rules: GameRules = {
-    ...DEFAULT_RULES,
+    ...baseRules,
     ...(options.rules || {}),
-    uma: options.rules?.uma
-      ? ([...options.rules.uma] as [number, number, number, number])
-      : ([...DEFAULT_RULES.uma] as [number, number, number, number]),
+    playerCount,
+    uma: options.rules?.uma ? [...options.rules.uma] : [...baseRules.uma],
   };
   const seed =
     typeof options.seed === 'number'
@@ -489,12 +624,18 @@ export function createGameState(options: CreateGameOptions = {}): GameState {
       : ((Date.now() ^ 0x9e3779b9) >>> 0);
   const rng = createMulberry32(seed);
   const humanSeat = typeof options.humanSeat === 'number' ? options.humanSeat : 0;
-  const names = options.names || ['あなた', 'CPU 南', 'CPU 西', 'CPU 北'];
+  const defaultNames =
+    playerCount === 3
+      ? ['あなた', 'CPU 南', 'CPU 西']
+      : ['あなた', 'CPU 南', 'CPU 西', 'CPU 北'];
+  const names = options.names || defaultNames;
   const allCpu = !!options.allCpu;
 
   const players: Player[] = [];
-  for (let i = 0; i < 4; i++) {
-    players.push(createPlayer(i, names[i], !allCpu && i === humanSeat, rules.initialScore));
+  for (let i = 0; i < playerCount; i++) {
+    players.push(
+      createPlayer(i, names[i] ?? defaultNames[i], !allCpu && i === humanSeat, rules.initialScore),
+    );
   }
 
   return {
@@ -511,7 +652,7 @@ export function createGameState(options: CreateGameOptions = {}): GameState {
     wall: [],
     deadWall: [],
     drawCursor: 0,
-    drawLimit: 122,
+    drawLimit: playerCount === 3 ? 94 : 122,
     kanCount: 0,
     revealedDoraCount: 1,
     pendingKanDora: 0,
@@ -541,7 +682,8 @@ export function createMaskedTile(uid: number): Tile {
 }
 
 export function startNewRound(state: GameState): GameState {
-  const deck = shuffleDeck(createFullDeck(state.rules.redFives), state.rng);
+  const playerCount: 3 | 4 = state.players.length === 3 ? 3 : 4;
+  const deck = shuffleDeck(createFullDeck(state.rules.redFives, playerCount), state.rng);
   // Assign non-sequential per-round shuffled UIDs so tile.uid never correlates with tile.id
   const uidBase = 1000 + (state.roundCount + 1) * 200;
   const uidPool: number[] = new Array(deck.length);
@@ -555,10 +697,11 @@ export function startNewRound(state: GameState): GameState {
   for (let i = 0; i < deck.length; i++) {
     deck[i] = { ...deck[i], uid: uidPool[i] };
   }
-  state.wall = deck.slice(0, 122);
-  state.deadWall = deck.slice(122, 136);
+  const liveLimit = deck.length - 14; // 94 for 3-player (108 tiles), 122 for 4-player (136 tiles)
+  state.wall = deck.slice(0, liveLimit);
+  state.deadWall = deck.slice(liveLimit, deck.length);
   state.drawCursor = 0;
-  state.drawLimit = 122;
+  state.drawLimit = liveLimit;
   state.kanCount = 0;
   state.revealedDoraCount = 1;
   state.pendingKanDora = 0;
@@ -579,11 +722,12 @@ export function startNewRound(state: GameState): GameState {
   state.lastRoundResult = null;
   state.roundCount++;
 
-  for (let s = 0; s < 4; s++) {
+  for (let s = 0; s < playerCount; s++) {
     const p = state.players[s];
     p.hand = [];
     p.drawnTile = null;
     p.melds = [];
+    p.kitaTiles = [];
     p.discards = [];
     p.isRiichi = false;
     p.ippatsu = false;
@@ -593,11 +737,12 @@ export function startNewRound(state: GameState): GameState {
     p.riichiDiscardsSnapshot = -1;
     p.firstTurnUninterrupted = true;
     p.riichiSidewaysPending = false;
+    p.riichiDoublePending = false;
     p.pao = { daisangen: null, daisuushi: null };
   }
 
-  for (let s2 = 0; s2 < 4; s2++) {
-    const seat = (state.dealer + s2) % 4;
+  for (let s2 = 0; s2 < playerCount; s2++) {
+    const seat = (state.dealer + s2) % playerCount;
     const dealt: Tile[] = [];
     for (let n = 0; n < 13; n++) {
       dealt.push(state.wall[state.drawCursor++]);
@@ -629,7 +774,8 @@ export function getUraDoraIndicators(state: GameState): Tile[] {
 }
 
 export function getSeatWind(state: GameState, seat: number): number {
-  return (seat - state.dealer + 4) % 4;
+  const n = state.players.length || 4;
+  return (seat - state.dealer + n) % n;
 }
 
 export function getSeatWindTileId(state: GameState, seat: number): number {
@@ -647,30 +793,36 @@ export function getRoundLabel(state: GameState): string {
 
 export function getTotalPoints(state: GameState): number {
   let sum = state.riichiSticks * 1000;
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < state.players.length; i++) {
     sum += state.players[i].score;
   }
   return sum;
 }
 
 export interface RankingEntry {
-  rank: number; // 1..4
+  rank: number; // 1..4 (or 1..3 in Sanma)
   seat: number;
   name: string;
   isHuman: boolean;
   score: number;
   orderFromInitial: number;
-  /** M-League rank bonus (Oka + Uma relative to initialScore: +45 / +5 / -15 / -35) */
+  /** Rank bonus (Oka + Uma relative to initialScore) */
   rankBonus: number;
-  /** Final M-League point total (1,000 pts = 1.0pt, 1-decimal precision) */
+  /** Final point total (1,000 pts = 1.0pt, 1-decimal precision) */
   finalPoints: number;
 }
 
 export function getRankings(state: GameState): RankingEntry[] {
-  const initialScore = state.rules.initialScore ?? 25000;
-  const returnScore = state.rules.returnScore ?? 30000;
-  const uma = state.rules.uma ?? [30, 10, -10, -30];
-  const oka = ((returnScore - initialScore) * 4) / 1000; // +20.0 for 25,000 -> 30,000
+  const n = state.players.length || 4;
+  const initialScore = state.rules.initialScore ?? (n === 3 ? 35000 : 25000);
+  const returnScore = state.rules.returnScore ?? (n === 3 ? 40000 : 30000);
+  const uma = state.rules.uma ?? (n === 3 ? [20, 0, -20] : [30, 10, -10, -30]);
+  const tieBreaker = state.rules.tieBreaker ?? 'split';
+  const oka = ((returnScore - initialScore) * n) / 1000;
+  const returnDiffTenths = Math.round(((initialScore - returnScore) / 1000) * 10);
+  const slotBonusTenths = Array.from({ length: n }, (_, slot) =>
+    Math.round(((slot === 0 ? oka : 0) + (uma[slot] ?? 0)) * 10),
+  );
 
   const list: RankingEntry[] = state.players.map((p) => ({
     rank: 1,
@@ -678,7 +830,7 @@ export function getRankings(state: GameState): RankingEntry[] {
     name: p.name,
     isHuman: p.isHuman,
     score: p.score,
-    orderFromInitial: (p.seat - state.initialDealer + 4) % 4,
+    orderFromInitial: (p.seat - state.initialDealer + n) % n,
     rankBonus: 0,
     finalPoints: 0,
   }));
@@ -686,17 +838,45 @@ export function getRankings(state: GameState): RankingEntry[] {
     if (b.score !== a.score) return b.score - a.score;
     return a.orderFromInitial - b.orderFromInitial;
   });
+
+  if (tieBreaker === 'split') {
+    let idx = 0;
+    while (idx < list.length) {
+      let end = idx + 1;
+      while (end < list.length && list[end].score === list[idx].score) {
+        end++;
+      }
+      const count = end - idx;
+      let groupBonusTenths = 0;
+      for (let k = idx; k < end; k++) {
+        groupBonusTenths += slotBonusTenths[k] ?? 0;
+      }
+      const baseShareTenths = Math.floor(groupBonusTenths / count);
+      const remainderTenths = groupBonusTenths - baseShareTenths * count;
+      const sharedRank = idx + 1;
+
+      for (let k = idx; k < end; k++) {
+        const entry = list[k];
+        const shareTenths = baseShareTenths + (k - idx < remainderTenths ? 1 : 0);
+        const scoreDiffTenths = Math.round(((entry.score - returnScore) / 1000) * 10);
+        entry.rank = sharedRank;
+        entry.rankBonus = (returnDiffTenths + shareTenths) / 10;
+        entry.finalPoints = (scoreDiffTenths + shareTenths) / 10;
+      }
+      idx = end;
+    }
+    return list;
+  }
+
   for (let i = 0; i < list.length; i++) {
     const entry = list[i];
     entry.rank = i + 1;
-    const okaBonus = i === 0 ? oka : 0;
-    const umaBonus = uma[i] ?? 0;
+    const bonusTenths = slotBonusTenths[i] ?? 0;
+    const scoreDiffTenths = Math.round(((entry.score - returnScore) / 1000) * 10);
     // Rank bonus relative to initialScore (25,000): 1st +45.0, 2nd +5.0, 3rd -15.0, 4th -35.0
-    const returnDiffPt = (initialScore - returnScore) / 1000;
-    entry.rankBonus = Math.round((returnDiffPt + okaBonus + umaBonus) * 10) / 10;
+    entry.rankBonus = (returnDiffTenths + bonusTenths) / 10;
     // Final points = (score - returnScore) / 1000 + okaBonus + umaBonus
-    entry.finalPoints =
-      Math.round(((entry.score - returnScore) / 1000 + okaBonus + umaBonus) * 10) / 10;
+    entry.finalPoints = (scoreDiffTenths + bonusTenths) / 10;
   }
   return list;
 }
@@ -945,6 +1125,7 @@ export function calcShanten(
   counts: Int8Array,
   meldCount = 0,
   ownUsedCounts?: Int8Array,
+  isSanma = false,
 ): number {
   const k = meldCount || 0;
   let best = calcStandardShanten(counts, k);
@@ -961,6 +1142,7 @@ export function calcShanten(
       const used = ownUsedCounts ?? counts;
       let hasRealWait = false;
       for (let id = 0; id < 34; id++) {
+        if (isSanma && isSanmaExcludedTileId(id)) continue;
         if (used[id] >= 4 || counts[id] >= 4) continue;
         counts[id]++;
         const wins = isWinningHandCounts(counts, k);
@@ -1213,7 +1395,12 @@ export function isWinningHandCounts(handCounts: Int8Array, meldCount = 0): boole
   return extractStandardDecompositions(counts, 4 - k).length > 0;
 }
 
-export function getWaitingTiles(handTiles: Tile[], melds: Meld[]): number[] {
+export function getWaitingTiles(
+  handTiles: Tile[],
+  melds: Meld[],
+  isSanma = false,
+  kitaTiles?: Tile[],
+): number[] {
   const k = melds ? melds.length : 0;
   if (handTiles.length !== 13 - 3 * k) return [];
 
@@ -1227,9 +1414,15 @@ export function getWaitingTiles(handTiles: Tile[], melds: Meld[]): number[] {
       }
     }
   }
+  if (kitaTiles) {
+    for (let i = 0; i < kitaTiles.length; i++) {
+      ownUsed[kitaTiles[i].id]++;
+    }
+  }
 
   const waits: number[] = [];
   for (let id = 0; id < 34; id++) {
+    if (isSanma && isSanmaExcludedTileId(id)) continue;
     if (ownUsed[id] >= 4) continue;
     counts[id]++;
     if (isWinningHandCounts(counts, k)) {
@@ -1244,8 +1437,10 @@ export function isDiscardFuriten(
   handTiles: Tile[],
   melds: Meld[],
   discards: DiscardRecord[],
+  isSanma = false,
+  kitaTiles?: Tile[],
 ): boolean {
-  const waits = getWaitingTiles(handTiles, melds);
+  const waits = getWaitingTiles(handTiles, melds, isSanma, kitaTiles);
   if (waits.length === 0) return false;
   const waitSet: Record<number, boolean> = {};
   for (let i = 0; i < waits.length; i++) waitSet[waits[i]] = true;
@@ -1260,6 +1455,8 @@ export function canRiichiAnkan(
   handTiles: Tile[],
   melds: Meld[],
   drawnTileId: number,
+  isSanma = false,
+  kitaTiles?: Tile[],
 ): boolean {
   if (!handTiles || handTiles.length !== 14 - 3 * melds.length) return false;
   const counts = toCounts(handTiles);
@@ -1274,7 +1471,7 @@ export function canRiichiAnkan(
     }
     beforeHand.push(handTiles[i]);
   }
-  const waitsBefore = getWaitingTiles(beforeHand, melds);
+  const waitsBefore = getWaitingTiles(beforeHand, melds, isSanma, kitaTiles);
   if (waitsBefore.length === 0) return false;
 
   const beforeCounts = toCounts(beforeHand);
@@ -1313,7 +1510,7 @@ export function canRiichiAnkan(
     calledTile: null,
     from: -1,
   };
-  const waitsAfter = getWaitingTiles(afterHand, melds.concat([fakeAnkan]));
+  const waitsAfter = getWaitingTiles(afterHand, melds.concat([fakeAnkan]), isSanma, kitaTiles);
   if (waitsAfter.length !== waitsBefore.length) return false;
   for (let k = 0; k < waitsBefore.length; k++) {
     if (waitsBefore[k] !== waitsAfter[k]) return false;
@@ -1325,15 +1522,17 @@ export function calcUkeire(
   counts: Int8Array,
   meldCount: number,
   visibleCounts?: Int8Array,
+  isSanma = false,
 ): UkeireResult {
-  const baseShanten = calcShanten(counts, meldCount);
+  const baseShanten = calcShanten(counts, meldCount, undefined, isSanma);
   let totalRemain = 0;
   const tiles: Array<{ id: number; remain: number }> = [];
   for (let id = 0; id < 34; id++) {
+    if (isSanma && isSanmaExcludedTileId(id)) continue;
     const remain = 4 - (visibleCounts ? visibleCounts[id] : counts[id]);
     if (remain <= 0 || counts[id] >= 4) continue;
     counts[id]++;
-    const nextSh = calcShanten(counts, meldCount);
+    const nextSh = calcShanten(counts, meldCount, undefined, isSanma);
     counts[id]--;
     if (nextSh < baseShanten) {
       totalRemain += remain;

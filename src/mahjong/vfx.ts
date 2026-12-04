@@ -95,7 +95,17 @@ export function resetVfxEventIdForTest(startAt = 1): void {
   _vfxEventSeq = startAt;
 }
 
-export function getSeatRelation(seat: number, humanSeat = 0): SeatRelation {
+export function getSeatRelation(
+  seat: number,
+  humanSeat = 0,
+  playerCount = 4,
+): SeatRelation {
+  if (playerCount === 3) {
+    const rel3 = ((seat - humanSeat) % 3 + 3) % 3;
+    if (rel3 === 0) return '自家';
+    if (rel3 === 1) return '下家';
+    return '上家';
+  }
   const rel = ((seat - humanSeat) % 4 + 4) % 4;
   if (rel === 0) return '自家';
   if (rel === 1) return '下家';
@@ -126,11 +136,15 @@ const TIER_MOTIF: Record<WinTier, RankMotif> = {
  * (isYakuman + limitLabel) to the 6 VFX tiers without recalculating from han.
  */
 export function resolveScoreTier(
-  score: Pick<ScoreResult, 'isYakuman' | 'limitLabel'> | null | undefined,
+  score: (Pick<ScoreResult, 'isYakuman' | 'limitLabel'> & { han?: number }) | null | undefined,
 ): { tier: WinTier; label: string } {
   if (!score) return { tier: 'standard', label: '和了' };
   const lbl = score.limitLabel || '';
-  if (score.isYakuman || lbl === '役満' || lbl === '数え役満') {
+  if (
+    score.isYakuman ||
+    lbl.includes('役満') ||
+    (typeof score.han === 'number' && score.han >= 26)
+  ) {
     return { tier: 'yakuman', label: lbl || '役満' };
   }
   if (lbl === '三倍満') {
@@ -152,7 +166,9 @@ export function resolveScoreTier(
  * For multi-ron (double/triple ron), picks the highest VFX tier across all winners.
  */
 export function resolveHighestWinTier(
-  winners: ReadonlyArray<{ score: Pick<ScoreResult, 'isYakuman' | 'limitLabel'> }>,
+  winners: ReadonlyArray<{
+    score: Pick<ScoreResult, 'isYakuman' | 'limitLabel'> & { han?: number };
+  }>,
 ): { tier: WinTier; label: string } {
   let best: { tier: WinTier; label: string } = { tier: 'standard', label: '和了' };
   for (let i = 0; i < winners.length; i++) {
@@ -287,12 +303,13 @@ export function buildCutInEvent(input: CutInBuildInput): CutInEvent {
     .map((s) => input.playerNames[s] ?? `席${s + 1}`)
     .join('・');
   const isSelf = seatList.includes(humanSeat);
+  const playerCount = input.playerNames.length === 3 ? 3 : 4;
   const relation: SeatRelation =
     seatList.length > 1
       ? isSelf
         ? '自家'
-        : getSeatRelation(seatList[0], humanSeat)
-      : getSeatRelation(input.seat, humanSeat);
+        : getSeatRelation(seatList[0], humanSeat, playerCount)
+      : getSeatRelation(input.seat, humanSeat, playerCount);
 
   return {
     id: nextVfxEventId(),
@@ -485,6 +502,7 @@ export function createDebugWinResult(
             yakuHan: 13,
             doraHan: 0,
             fu: 0,
+            fuBreakdown: { rawFu: 0, roundedFu: 0, items: [] },
             limitLabel: '役満',
             basePoints: 8000,
             yakuList: [{ name: '国士無双', han: 13 }],
@@ -525,6 +543,7 @@ export function createDebugWinResult(
             yakuHan: 9,
             doraHan: 2,
             fu: 30,
+            fuBreakdown: { rawFu: 30, roundedFu: 30, items: [{ label: '副底', fu: 20 }] },
             limitLabel: '三倍満',
             basePoints: 6000,
             yakuList: [
@@ -572,6 +591,7 @@ export function createDebugWinResult(
             yakuHan: 5,
             doraHan: 3,
             fu: 30,
+            fuBreakdown: { rawFu: 30, roundedFu: 30, items: [{ label: '副底', fu: 20 }] },
             limitLabel: '倍満',
             basePoints: 4000,
             yakuList: [
@@ -620,6 +640,7 @@ export function createDebugWinResult(
             yakuHan: 4,
             doraHan: 2,
             fu: 30,
+            fuBreakdown: { rawFu: 30, roundedFu: 30, items: [{ label: '副底', fu: 20 }] },
             limitLabel: '跳満',
             basePoints: 3000,
             yakuList: [
@@ -666,6 +687,7 @@ export function createDebugWinResult(
             yakuHan: 1,
             doraHan: 3,
             fu: 40,
+            fuBreakdown: { rawFu: 40, roundedFu: 40, items: [{ label: '副底', fu: 20 }] },
             limitLabel: '満貫',
             basePoints: 2000,
             yakuList: [
@@ -711,6 +733,7 @@ export function createDebugWinResult(
             yakuHan: 4,
             doraHan: 2,
             fu: 40,
+            fuBreakdown: { rawFu: 40, roundedFu: 40, items: [{ label: '副底', fu: 20 }] },
             limitLabel: '跳満',
             basePoints: 3000,
             yakuList: [
@@ -756,6 +779,7 @@ export function createDebugWinResult(
             yakuHan: 2,
             doraHan: 1,
             fu: 30,
+            fuBreakdown: { rawFu: 30, roundedFu: 30, items: [{ label: '副底', fu: 20 }] },
             limitLabel: '',
             basePoints: 960,
             yakuList: [
@@ -801,6 +825,7 @@ export function createDebugWinResult(
             yakuHan: 2,
             doraHan: 3,
             fu: 30,
+            fuBreakdown: { rawFu: 30, roundedFu: 30, items: [{ label: '副底', fu: 20 }] },
             limitLabel: '満貫',
             basePoints: 2000,
             yakuList: [
@@ -833,6 +858,7 @@ export function createDebugWinResult(
             yakuHan: 2,
             doraHan: 1,
             fu: 30,
+            fuBreakdown: { rawFu: 30, roundedFu: 30, items: [{ label: '副底', fu: 20 }] },
             limitLabel: '',
             basePoints: 960,
             yakuList: [
@@ -877,6 +903,7 @@ export function createDebugWinResult(
           yakuHan: 2,
           doraHan: 0,
           fu: 30,
+          fuBreakdown: { rawFu: 30, roundedFu: 30, items: [{ label: '副底', fu: 20 }] },
           limitLabel: '',
           basePoints: 480,
           yakuList: [

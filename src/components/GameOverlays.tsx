@@ -114,6 +114,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
 const HandAndMeldsRow: React.FC<{
   hand: Tile[];
   melds: Meld[];
+  kitaTiles?: Tile[];
   tileClass?: string;
   meldTileClass?: string;
   centered?: boolean;
@@ -121,6 +122,7 @@ const HandAndMeldsRow: React.FC<{
 }> = ({
   hand,
   melds,
+  kitaTiles,
   tileClass = 'w-6 h-[34px]',
   meldTileClass = 'w-6 h-[34px]',
   centered = false,
@@ -163,6 +165,17 @@ const HandAndMeldsRow: React.FC<{
         ))}
       </div>
     ))}
+    {kitaTiles && kitaTiles.length > 0 && (
+      <div
+        aria-label="抜きドラ"
+        className="inline-flex items-center gap-0.5 ml-1.5 px-1.5 py-0.5 rounded bg-[#0c2b25]/80 border border-[#7de3cb]/45"
+      >
+        <span className="text-[10px] font-bold text-[#9ef3e0] mr-0.5">抜</span>
+        {kitaTiles.map((t) => (
+          <TileSvg key={t.uid} tile={t} className={meldTileClass} />
+        ))}
+      </div>
+    )}
   </div>
 );
 
@@ -288,7 +301,7 @@ export const RoundResultModal: React.FC<RoundResultModalProps> = ({
                 <div key={idx} className="flex flex-col gap-2">
                   <div className="text-sm font-bold text-white flex flex-wrap items-center gap-2">
                     <span>{w.name}</span>
-                    {result.loserSeat >= 0 && (
+                    {result.loserSeat >= 0 && state.players[result.loserSeat] && (
                       <span className="text-xs font-normal text-slate-300">
                         （放銃: {state.players[result.loserSeat].name}）
                       </span>
@@ -301,7 +314,7 @@ export const RoundResultModal: React.FC<RoundResultModalProps> = ({
                     )}
                   </div>
 
-                  <HandAndMeldsRow hand={w.hand} melds={w.melds} />
+                  <HandAndMeldsRow hand={w.hand} melds={w.melds} kitaTiles={w.kitaTiles} />
 
                   <table className="w-full border-collapse text-xs sm:text-sm">
                     <tbody>
@@ -448,11 +461,20 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
     >
       <div className="mb-3 text-[11px] text-slate-300/90 flex flex-wrap items-center justify-between gap-2">
         <span>
-          Mリーグ公式ルール（{state.rules.initialScore.toLocaleString()}点持ち・
+          {state.players.length === 3 ? '三人麻雀ルール' : 'Mリーグ公式ルール'}（
+          {state.rules.initialScore.toLocaleString()}点持ち・
           {state.rules.returnScore.toLocaleString()}点返し）
         </span>
-        <span className="font-mono text-[#e5b84b]/90">
-          順位点 +45.0 / +5.0 / -15.0 / -35.0 · 同点起家優先
+        <span className="font-score text-[#e5b84b]/90">
+          {(() => {
+            const n = state.players.length;
+            const oka = ((state.rules.returnScore - state.rules.initialScore) * n) / 1000;
+            const pts = state.rules.uma.slice(0, n).map((u, i) => {
+              const v = u + (i === 0 ? oka : 0);
+              return `${v >= 0 ? '+' : ''}${v.toFixed(1)}`;
+            });
+            return `順位点 ${pts.join(' / ')} · ${state.rules.tieBreaker === 'split' ? '同点折半' : '同点起家優先'}`;
+          })()}
         </span>
       </div>
       <table className="w-full border-collapse text-sm">
@@ -616,11 +638,13 @@ export const StatsModal: React.FC<StatsModalProps> = ({
 
 interface PauseModalProps {
   mode: GameMode;
+  playerCount: 3 | 4;
   aiLevel: number;
   tempo: MatchTempo;
   volume: number;
   muted: boolean;
   onChangeMode: (m: GameMode) => void;
+  onChangePlayerCount: (n: 3 | 4) => void;
   onChangeAiLevel: (lv: number) => void;
   onChangeTempo: (t: MatchTempo) => void;
   onChangeVolume: (v: number) => void;
@@ -644,11 +668,13 @@ const PAUSE_AI_OPTIONS: Array<{ value: number; label: string }> = [
 
 export const PauseModal: React.FC<PauseModalProps> = ({
   mode,
+  playerCount,
   aiLevel,
   tempo,
   volume,
   muted,
   onChangeMode,
+  onChangePlayerCount,
   onChangeAiLevel,
   onChangeTempo,
   onChangeVolume,
@@ -761,6 +787,28 @@ export const PauseModal: React.FC<PauseModalProps> = ({
         {!isOnline && (
           <>
             <div className="flex items-center justify-between gap-3">
+              <span className="text-xs text-[#c7c0b0] tracking-wider">対局人数（次回から適用）</span>
+              <div className={segWrap} role="group" aria-label="対局人数">
+                <button
+                  type="button"
+                  aria-pressed={playerCount === 4}
+                  onClick={() => onChangePlayerCount(4)}
+                  className={segBtn(playerCount === 4)}
+                >
+                  四人
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={playerCount === 3}
+                  onClick={() => onChangePlayerCount(3)}
+                  className={segBtn(playerCount === 3)}
+                >
+                  三人
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
               <span className="text-xs text-[#c7c0b0] tracking-wider">対局形式（次回から適用）</span>
               <div className={segWrap} role="group" aria-label="対局形式">
                 <button
@@ -860,7 +908,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
         </div>
 
         <div className="pt-3 border-t border-white/10 text-[11px] text-[#9b9587] tracking-wide text-center">
-          操作キー: ←→＋Enter 打牌 · V 視点 · M 消音 · ? 役一覧 · P ポーズ
+          操作キー: ←→＋Enter 打牌 · N 抜北 · V 視点 · M 消音 · ? 役一覧 · P ポーズ
         </div>
       </div>
     </ModalShell>
@@ -2415,7 +2463,7 @@ export const WinCinematicOverlay: React.FC<WinCinematicOverlayProps> = ({
               </span>
               <span className="text-sm font-semibold text-[#efe8d8] tracking-wider">
                 {winActionLabel}
-                {result.loserSeat >= 0 && (
+                {result.loserSeat >= 0 && state.players[result.loserSeat] && (
                   <span className="text-xs text-[#aca696] font-normal ml-2">
                     放銃: {state.players[result.loserSeat].name}
                   </span>
@@ -2489,11 +2537,12 @@ export const WinCinematicOverlay: React.FC<WinCinematicOverlayProps> = ({
             </div>
           </div>
 
-          {/* Winning Hand + Melds (with golden spotlight on winning tile) */}
+          {/* Winning Hand + Melds + Kita (with golden spotlight on winning tile) */}
           <div className="my-4">
             <HandAndMeldsRow
               hand={winner.hand}
               melds={winner.melds}
+              kitaTiles={winner.kitaTiles}
               tileClass="w-[27px] h-[38px] sm:w-[31px] sm:h-[43px]"
               meldTileClass="w-[23px] h-[32px] sm:w-[27px] sm:h-[38px]"
               centered
@@ -2536,9 +2585,13 @@ export const WinCinematicOverlay: React.FC<WinCinematicOverlayProps> = ({
             </div>
           )}
 
-          {/* 4-Seat Score Delta Strip (unified single-win view) */}
+          {/* 3- or 4-Seat Score Delta Strip (unified single-win view) */}
           {unifiedSingleWin && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
+            <div
+              className={`grid grid-cols-2 ${
+                state.players.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-4'
+              } gap-2 mb-4`}
+            >
               {state.players.map((p) => {
                 const delta = result.deltas[p.seat] ?? 0;
                 const deltaColor =

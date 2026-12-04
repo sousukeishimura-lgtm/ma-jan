@@ -3,10 +3,10 @@ import {
   type GameRules,
   HONOR_LABELS,
   type Meld,
-  NEXT_TILE,
   type Tile,
   type WinDecomposition,
   YAOCHU_IDS,
+  getNextDoraTileId,
   getSuit,
   getWinDecompositions,
   isGreenTile,
@@ -29,6 +29,7 @@ export interface YakuEntry {
 export interface YakuContext {
   handTiles?: Tile[];
   melds?: Meld[];
+  kitaTiles?: Tile[];
   isTsumo?: boolean;
   isDealer?: boolean;
   isRiichi?: boolean;
@@ -111,13 +112,16 @@ export function countDora(
   doraIndicators?: Tile[],
   uraDoraIndicators?: Tile[],
   isRiichi = false,
+  playerCount: 3 | 4 = 4,
 ): { dora: number; ura: number; red: number } {
   let dora = 0;
   let ura = 0;
   let red = 0;
 
-  const doraTargets = (doraIndicators || []).map((t) => NEXT_TILE[t.id]);
-  const uraTargets = isRiichi ? (uraDoraIndicators || []).map((t) => NEXT_TILE[t.id]) : [];
+  const doraTargets = (doraIndicators || []).map((t) => getNextDoraTileId(t.id, playerCount));
+  const uraTargets = isRiichi
+    ? (uraDoraIndicators || []).map((t) => getNextDoraTileId(t.id, playerCount))
+    : [];
 
   for (let i = 0; i < allTiles.length; i++) {
     const t = allTiles[i];
@@ -144,10 +148,17 @@ export function evaluateYaku(decomp: WinDecomposition, ctx: YakuContext): YakuRe
   const blocks = decomp.blocks || [];
 
   const yakumanList: YakuEntry[] = [];
+  const allowDoubleYakuman = ctx.rules?.doubleYakuman === true;
 
   if (ctx.isTenhou) yakumanList.push({ name: '天和', han: 13 });
   if (ctx.isChiihou) yakumanList.push({ name: '地和', han: 13 });
-  if (decomp.form === 'kokushi') yakumanList.push({ name: '国士無双', han: 13 });
+  if (decomp.form === 'kokushi') {
+    if (decomp.waitType === 'kokushi13' && allowDoubleYakuman) {
+      yakumanList.push({ name: '国士無双十三面待ち', han: 26 });
+    } else {
+      yakumanList.push({ name: '国士無双', han: 13 });
+    }
+  }
 
   if (decomp.form === 'standard') {
     let closedTriplets = 0;
@@ -163,10 +174,17 @@ export function evaluateYaku(decomp: WinDecomposition, ctx: YakuContext): YakuRe
         if (blk.id >= 27 && blk.id <= 30) windTriplets++;
       }
     }
-    if (closedTriplets === 4) yakumanList.push({ name: '四暗刻', han: 13 });
+    if (closedTriplets === 4) {
+      if (decomp.waitType === 'tanki' && allowDoubleYakuman) {
+        yakumanList.push({ name: '四暗刻単騎', han: 26 });
+      } else {
+        yakumanList.push({ name: '四暗刻', han: 13 });
+      }
+    }
     if (dragonTriplets === 3) yakumanList.push({ name: '大三元', han: 13 });
-    if (windTriplets === 4) yakumanList.push({ name: '大四喜', han: 13 });
-    else if (windTriplets === 3 && decomp.pair >= 27 && decomp.pair <= 30) {
+    if (windTriplets === 4) {
+      yakumanList.push({ name: '大四喜', han: allowDoubleYakuman ? 26 : 13 });
+    } else if (windTriplets === 3 && decomp.pair >= 27 && decomp.pair <= 30) {
       yakumanList.push({ name: '小四喜', han: 13 });
     }
     if (kanCount === 4) yakumanList.push({ name: '四槓子', han: 13 });
@@ -177,12 +195,30 @@ export function evaluateYaku(decomp: WinDecomposition, ctx: YakuContext): YakuRe
   if (allIds.every(isTerminal)) yakumanList.push({ name: '清老頭', han: 13 });
   if (menzen && melds.length === 0 && decomp.form === 'standard') {
     const fullCounts = toCounts(allTiles);
-    if (checkChuuren(fullCounts)) yakumanList.push({ name: '九蓮宝燈', han: 13 });
+    if (checkChuuren(fullCounts)) {
+      let isJunsei = false;
+      if (allowDoubleYakuman && decomp.winTileId >= 0 && decomp.winTileId < 27) {
+        const base = Math.floor(decomp.winTileId / 9) * 9;
+        fullCounts[decomp.winTileId]--;
+        let exact13 = fullCounts[base] === 3 && fullCounts[base + 8] === 3;
+        for (let n = 1; exact13 && n <= 7; n++) {
+          if (fullCounts[base + n] !== 1) exact13 = false;
+        }
+        fullCounts[decomp.winTileId]++;
+        isJunsei = exact13;
+      }
+      yakumanList.push(
+        isJunsei ? { name: '純正九蓮宝燈', han: 26 } : { name: '九蓮宝燈', han: 13 },
+      );
+    }
   }
 
   if (yakumanList.length > 0) {
     const allowMulti = ctx.rules ? ctx.rules.multiYakuman !== false : true;
-    const mult = allowMulti ? yakumanList.length : 1;
+    const units = yakumanList.map((y) => Math.max(1, Math.round(y.han / 13)));
+    const mult = allowMulti
+      ? units.reduce((acc, u) => acc + u, 0)
+      : Math.max(...units);
     const han = 13 * mult;
     return {
       valid: true,
@@ -204,7 +240,7 @@ export function evaluateYaku(decomp: WinDecomposition, ctx: YakuContext): YakuRe
     yakuList.push({ name: '立直', han: 1 });
   }
 
-  if (ctx.ippatsu && ctx.isRiichi && !ctx.isRinshan) {
+  if (ctx.ippatsu && ctx.isRiichi && !ctx.isRinshan && !ctx.isChankan) {
     yakuList.push({ name: '一発', han: 1 });
   }
 
@@ -396,11 +432,22 @@ export function evaluateYaku(decomp: WinDecomposition, ctx: YakuContext): YakuRe
     };
   }
 
-  const doraInfo = countDora(allTiles, ctx.doraIndicators, ctx.uraDoraIndicators, !!ctx.isRiichi);
+  const playerCount: 3 | 4 = ctx.rules?.playerCount === 3 ? 3 : 4;
+  const kitaTiles = ctx.kitaTiles || [];
+  const doraTiles = kitaTiles.length > 0 ? allTiles.concat(kitaTiles) : allTiles;
+  const doraInfo = countDora(
+    doraTiles,
+    ctx.doraIndicators,
+    ctx.uraDoraIndicators,
+    !!ctx.isRiichi,
+    playerCount,
+  );
+  const kitaHan = ctx.rules?.kitaDora ? kitaTiles.length : 0;
   if (doraInfo.dora > 0) yakuList.push({ name: 'ドラ', han: doraInfo.dora });
   if (doraInfo.red > 0) yakuList.push({ name: '赤ドラ', han: doraInfo.red });
   if (doraInfo.ura > 0) yakuList.push({ name: '裏ドラ', han: doraInfo.ura });
-  const doraHan = doraInfo.dora + doraInfo.red + doraInfo.ura;
+  if (kitaHan > 0) yakuList.push({ name: '抜きドラ', han: kitaHan });
+  const doraHan = doraInfo.dora + doraInfo.red + doraInfo.ura + kitaHan;
 
   return {
     valid: true,
@@ -416,6 +463,17 @@ export function evaluateYaku(decomp: WinDecomposition, ctx: YakuContext): YakuRe
 // ============================================================================
 // 2. Fu & Payment Scoring
 // ============================================================================
+
+export interface FuBreakdownItem {
+  label: string;
+  fu: number;
+}
+
+export interface FuBreakdown {
+  rawFu: number;
+  roundedFu: number;
+  items: FuBreakdownItem[];
+}
 
 export interface PaymentBreakdown {
   rawTotal: number;
@@ -435,6 +493,7 @@ export interface ScoreResult {
   yakuHan: number;
   doraHan: number;
   fu: number;
+  fuBreakdown: FuBreakdown;
   basePoints: number;
   limitLabel: string;
   payment: PaymentBreakdown;
@@ -444,60 +503,108 @@ export function ceil100(x: number): number {
   return Math.ceil(x / 100) * 100;
 }
 
-export function calcFu(decomp: WinDecomposition, yakuRes: YakuResult, ctx: YakuContext): number {
-  if (yakuRes.isYakuman || decomp.form === 'kokushi') return 0;
-  if (decomp.form === 'chiitoitsu') return 25;
+export function calcFuDetailed(
+  decomp: WinDecomposition,
+  yakuRes: YakuResult,
+  ctx: YakuContext,
+): FuBreakdown {
+  if (yakuRes.isYakuman || decomp.form === 'kokushi') {
+    return { rawFu: 0, roundedFu: 0, items: [] };
+  }
+  if (decomp.form === 'chiitoitsu') {
+    return {
+      rawFu: 25,
+      roundedFu: 25,
+      items: [{ label: '七対子固定', fu: 25 }],
+    };
+  }
 
   const melds = ctx.melds || [];
   const menzen = melds.every((m) => m.type === 'ankan');
 
-  if (yakuRes.isPinfu && ctx.isTsumo) return 20;
+  if (yakuRes.isPinfu && ctx.isTsumo) {
+    return {
+      rawFu: 20,
+      roundedFu: 20,
+      items: [{ label: '平和ツモ固定', fu: 20 }],
+    };
+  }
 
+  const items: FuBreakdownItem[] = [{ label: '副底', fu: 20 }];
   let fu = 20;
+
   if (ctx.isTsumo) {
     fu += 2;
+    items.push({ label: 'ツモ', fu: 2 });
   } else if (menzen) {
     fu += 10;
+    items.push({ label: '門前ロン', fu: 10 });
   }
 
   const blocks = decomp.blocks || [];
   for (let i = 0; i < blocks.length; i++) {
     const blk = blocks[i];
     if (blk.type === 'shuntsu') continue;
-    const yao = isTerminalOrHonor(blk.id) ? 2 : 1;
+    const isYao = isTerminalOrHonor(blk.id);
+    const yao = isYao ? 2 : 1;
+    const suffix = isYao ? '么九' : '中張';
     if (blk.type === 'kantsu') {
-      fu += (blk.isAnkan ? 16 : 8) * yao;
+      const add = (blk.isAnkan ? 16 : 8) * yao;
+      fu += add;
+      items.push({ label: `${blk.isAnkan ? '暗槓' : '明槓'}(${suffix})`, fu: add });
     } else if (blk.type === 'koutsu') {
       const isClosedTriplet = !blk.open && !blk.isRonCompleted;
-      fu += (isClosedTriplet ? 4 : 2) * yao;
+      const add = (isClosedTriplet ? 4 : 2) * yao;
+      fu += add;
+      items.push({ label: `${isClosedTriplet ? '暗刻' : '明刻'}(${suffix})`, fu: add });
     }
   }
 
   const pair = decomp.pair;
   if (pair >= 31 && pair <= 33) {
     fu += 2;
+    items.push({ label: '雀頭(三元牌)', fu: 2 });
   } else {
     const isSeat = pair === ctx.seatWindTileId;
     const isRound = pair === ctx.roundWindTileId;
     if (isSeat && isRound) {
-      fu +=
+      const dwFu =
         ctx.rules && typeof ctx.rules.doubleWindPairFu === 'number'
           ? ctx.rules.doubleWindPairFu
           : 2;
-    } else if (isSeat || isRound) {
+      fu += dwFu;
+      items.push({ label: '雀頭(連風)', fu: dwFu });
+    } else if (isSeat) {
       fu += 2;
+      items.push({ label: '雀頭(自風)', fu: 2 });
+    } else if (isRound) {
+      fu += 2;
+      items.push({ label: '雀頭(場風)', fu: 2 });
     }
   }
 
-  if (decomp.waitType === 'kanchan' || decomp.waitType === 'penchan' || decomp.waitType === 'tanki') {
+  if (decomp.waitType === 'kanchan') {
     fu += 2;
+    items.push({ label: '嵌張待ち', fu: 2 });
+  } else if (decomp.waitType === 'penchan') {
+    fu += 2;
+    items.push({ label: '辺張待ち', fu: 2 });
+  } else if (decomp.waitType === 'tanki') {
+    fu += 2;
+    items.push({ label: '単騎待ち', fu: 2 });
   }
 
   if (!menzen && !ctx.isTsumo && fu === 20) {
-    return 30;
+    items.push({ label: '喰い平和ロン特例', fu: 10 });
+    return { rawFu: 30, roundedFu: 30, items };
   }
 
-  return Math.ceil(fu / 10) * 10;
+  const roundedFu = Math.ceil(fu / 10) * 10;
+  return { rawFu: fu, roundedFu, items };
+}
+
+export function calcFu(decomp: WinDecomposition, yakuRes: YakuResult, ctx: YakuContext): number {
+  return calcFuDetailed(decomp, yakuRes, ctx).roundedFu;
 }
 
 export function calcBasePoints(
@@ -509,7 +616,12 @@ export function calcBasePoints(
 ): { base: number; label: string } {
   if (isYakuman) {
     const allowMulti = rules ? rules.multiYakuman !== false : true;
-    const mult = allowMulti ? Math.max(1, yakumanCount) : 1;
+    const allowDouble = rules?.doubleYakuman === true;
+    const mult = allowMulti
+      ? Math.max(1, yakumanCount)
+      : allowDouble
+        ? Math.min(2, Math.max(1, yakumanCount))
+        : 1;
     const label =
       mult === 1
         ? '役満'
@@ -540,41 +652,45 @@ export function calcPayment(
   honba: number,
   riichiSticks: number,
   receivesBonus = true,
+  playerCount: 3 | 4 = 4,
 ): PaymentBreakdown {
   const h = receivesBonus ? honba || 0 : 0;
   const r = receivesBonus ? riichiSticks || 0 : 0;
+  const honbaUnit = (playerCount - 1) * 100; // 300 in 4p, 200 in 3p
 
   if (isTsumo) {
     if (isDealer) {
+      const payers = playerCount - 1; // 3 in 4p, 2 in 3p (tsumo-zon)
       const each = ceil100(basePoints * 2);
       const eachWithH = each + 100 * h;
       return {
-        rawTotal: each * 3,
-        totalGain: eachWithH * 3 + r * 1000,
+        rawTotal: each * payers,
+        totalGain: eachWithH * payers + r * 1000,
         fromDealer: 0,
         fromNonDealer: eachWithH,
         fromDiscard: 0,
         riichiBonus: r * 1000,
-        honbaBonus: h * 300,
+        honbaBonus: h * honbaUnit,
       };
     } else {
+      const childPayers = playerCount - 2; // 2 in 4p, 1 in 3p (tsumo-zon)
       const fromDealer = ceil100(basePoints * 2);
       const fromChild = ceil100(basePoints);
       const fdH = fromDealer + 100 * h;
       const fcH = fromChild + 100 * h;
       return {
-        rawTotal: fromDealer + fromChild * 2,
-        totalGain: fdH + fcH * 2 + r * 1000,
+        rawTotal: fromDealer + fromChild * childPayers,
+        totalGain: fdH + fcH * childPayers + r * 1000,
         fromDealer: fdH,
         fromNonDealer: fcH,
         fromDiscard: 0,
         riichiBonus: r * 1000,
-        honbaBonus: h * 300,
+        honbaBonus: h * honbaUnit,
       };
     }
   } else {
     const ronBase = ceil100(basePoints * (isDealer ? 6 : 4));
-    const ronWithH = ronBase + 300 * h;
+    const ronWithH = ronBase + honbaUnit * h;
     return {
       rawTotal: ronBase,
       totalGain: ronWithH + r * 1000,
@@ -582,7 +698,7 @@ export function calcPayment(
       fromNonDealer: 0,
       fromDiscard: ronWithH,
       riichiBonus: r * 1000,
-      honbaBonus: h * 300,
+      honbaBonus: h * honbaUnit,
     };
   }
 }
@@ -593,11 +709,43 @@ export function evaluateBestScore(
   winTile: Tile,
   ctx: YakuContext,
 ): ScoreResult | null {
+  const safeMelds = melds || [];
+  if (!handTiles || !winTile) return null;
+  if (handTiles.length !== 14 - 3 * safeMelds.length) return null;
+  if (winTile.id < 0 || winTile.id >= 34) return null;
+
+  for (let i = 0; i < handTiles.length; i++) {
+    const tid = handTiles[i].id;
+    if (tid < 0 || tid >= 34) return null;
+  }
+
   const counts = toCounts(handTiles);
-  const decomps = getWinDecompositions(counts, melds, winTile.id, !!ctx.isTsumo);
+  if (counts[winTile.id] < 1) return null;
+
+  const totalCounts = new Int8Array(counts);
+  for (let m = 0; m < safeMelds.length; m++) {
+    const mt = safeMelds[m].tiles;
+    for (let j = 0; j < mt.length; j++) {
+      const tid = mt[j].id;
+      if (tid < 0 || tid >= 34) return null;
+      totalCounts[tid]++;
+    }
+  }
+  const safeKita = ctx.kitaTiles || [];
+  for (let k = 0; k < safeKita.length; k++) {
+    const tid = safeKita[k].id;
+    if (tid < 0 || tid >= 34) return null;
+    totalCounts[tid]++;
+  }
+  for (let id = 0; id < 34; id++) {
+    if (totalCounts[id] > 4) return null;
+  }
+
+  const decomps = getWinDecompositions(counts, safeMelds, winTile.id, !!ctx.isTsumo);
   if (decomps.length === 0) return null;
 
-  const evalCtx: YakuContext = { ...ctx, handTiles, melds };
+  const evalCtx: YakuContext = { ...ctx, handTiles, melds: safeMelds };
+  const playerCount: 3 | 4 = ctx.rules?.playerCount === 3 ? 3 : 4;
   let best: ScoreResult | null = null;
 
   for (let i = 0; i < decomps.length; i++) {
@@ -605,8 +753,11 @@ export function evaluateBestScore(
     const yakuRes = evaluateYaku(d, evalCtx);
     if (!yakuRes.valid) continue;
 
-    const fu = calcFu(d, yakuRes, evalCtx);
-    const yakumanCount = yakuRes.isYakuman ? yakuRes.yakuList.length : 0;
+    const fuBreakdown = calcFuDetailed(d, yakuRes, evalCtx);
+    const fu = fuBreakdown.roundedFu;
+    const yakumanCount = yakuRes.isYakuman
+      ? Math.max(1, Math.round(yakuRes.totalHan / 13))
+      : 0;
     const bp = calcBasePoints(yakuRes.totalHan, fu, yakuRes.isYakuman, ctx.rules, yakumanCount);
     const pay = calcPayment(
       bp.base,
@@ -615,6 +766,7 @@ export function evaluateBestScore(
       ctx.honba || 0,
       ctx.riichiSticks || 0,
       ctx.receivesBonus !== false,
+      playerCount,
     );
 
     const candidate: ScoreResult = {
@@ -625,6 +777,7 @@ export function evaluateBestScore(
       yakuHan: yakuRes.yakuHan,
       doraHan: yakuRes.doraHan,
       fu,
+      fuBreakdown,
       basePoints: bp.base,
       limitLabel: bp.label,
       payment: pay,

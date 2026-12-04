@@ -79,6 +79,8 @@ function rotateLastDiscard(
     index: lastDiscard.index,
     isRiichiDeclare: lastDiscard.isRiichiDeclare,
     isSideways: lastDiscard.isSideways,
+    wasPendingRiichi: lastDiscard.wasPendingRiichi,
+    wasDoublePending: lastDiscard.wasDoublePending,
     isKakan: lastDiscard.isKakan,
     isAnkan: lastDiscard.isAnkan,
   };
@@ -115,10 +117,17 @@ export function projectRoundResultForSeat(
       name: w.name,
       hand: w.hand.map(cloneTile),
       melds: w.melds.map((m) => rotateMeld(m, viewerSeat)),
+      kitaTiles: w.kitaTiles ? w.kitaTiles.map(cloneTile) : undefined,
       winTile: w.winTile ? cloneTile(w.winTile) : null,
       score: {
         ...w.score,
         yakuList: w.score.yakuList.map((y) => ({ ...y })),
+        fuBreakdown: w.score.fuBreakdown
+          ? {
+              ...w.score.fuBreakdown,
+              items: w.score.fuBreakdown.items.map((item) => ({ ...item })),
+            }
+          : { rawFu: w.score.fu, roundedFu: w.score.fu, items: [] },
         payment: { ...w.score.payment },
       },
       paoLiability: w.paoLiability
@@ -127,6 +136,13 @@ export function projectRoundResultForSeat(
             yakuNames: w.paoLiability.yakuNames.slice(),
             isFullLiability: w.paoLiability.isFullLiability,
           }
+        : undefined,
+      paoLiabilities: w.paoLiabilities
+        ? w.paoLiabilities.map((pl) => ({
+            seat: toRelativeSeat(pl.seat, viewerSeat),
+            yakuNames: pl.yakuNames.slice(),
+            isFullLiability: pl.isFullLiability,
+          }))
         : undefined,
     }));
     return {
@@ -153,6 +169,9 @@ export function projectRoundResultForSeat(
     deltas: rotateArrayBySeat(result.deltas, viewerSeat),
     dealerKept: result.dealerKept,
     isAbortive: result.isAbortive,
+    nagashiSeats: result.nagashiSeats
+      ? result.nagashiSeats.map((s) => toRelativeSeat(s, viewerSeat))
+      : undefined,
   };
 }
 
@@ -206,6 +225,7 @@ export function projectGameStateForSeat(
       hand,
       drawnTile,
       melds: p.melds.map((m) => rotateMeld(m, viewerSeat)),
+      kitaTiles: (p.kitaTiles || []).map(cloneTile),
       discards: p.discards.map((d) => rotateDiscard(d, viewerSeat)),
       isRiichi: p.isRiichi,
       ippatsu: p.ippatsu,
@@ -215,6 +235,7 @@ export function projectGameStateForSeat(
       riichiDiscardsSnapshot: p.riichiDiscardsSnapshot,
       firstTurnUninterrupted: p.firstTurnUninterrupted,
       riichiSidewaysPending: p.riichiSidewaysPending,
+      riichiDoublePending: p.riichiDoublePending,
       pao: {
         daisangen:
           p.pao?.daisangen != null ? toRelativeSeat(p.pao.daisangen, viewerSeat) : null,
@@ -415,6 +436,7 @@ export function projectSelfPrompt(
       ankans: legal.ankans.slice(),
       kakans: legal.kakans.slice(),
       canKyushu: !!legal.canKyushu,
+      canKita: !!legal.canKita,
     },
   };
 }

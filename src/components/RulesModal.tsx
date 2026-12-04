@@ -313,6 +313,30 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
                 </li>
               </ul>
             </section>
+
+            <section className="rounded-md border border-[#7de3cb]/30 bg-[#0e1f1c] p-4">
+              <h3 className="text-base font-bold text-[#9ef3e0] mb-2">
+                6. 三人麻雀（三麻）ルール仕様
+              </h3>
+              <ul className="space-y-1.5 text-xs sm:text-sm text-slate-200 list-disc pl-5">
+                <li>
+                  <strong>使用牌（全108枚）：</strong>
+                  二萬〜八萬を除いた108枚を使用（赤ドラは5筒・5索各1枚）。ドラ表示牌が「一萬」のとき実ドラは「九萬」になります。
+                </li>
+                <li>
+                  <strong>局進行・持ち点・順位点：</strong>
+                  東・南・西の3席進行（東1〜3局・南1〜3局）。35,000点持ち40,000点返し（順位点 +20 / 0 / -20、1位オカ+15.0込で+35.0）。
+                </li>
+                <li>
+                  <strong>チーなし・北抜きドラ（抜北）：</strong>
+                  チーは不可（ポン・カンは可能）。手牌の「北」を自番で抜いてドラ+1＆嶺上牌を1枚補充できます（門前維持・嶺上開花あり・他家の北抜きに対する槍槓ロンあり。役なしでは和了不可）。
+                </li>
+                <li>
+                  <strong>ツモ損・本場・流局：</strong>
+                  ツモ和了は北家分を差し引く「ツモ損」方式（親ツモ＝各子×2、子ツモ＝親＋子1人）。本場は1本場200点（ツモ各100点）、流局ノーテン罰符は場2,000点（1人聴牌+2,000/-1,000、2人聴牌+1,000/-2,000）。
+                </li>
+              </ul>
+            </section>
           </>
         )}
 
@@ -384,9 +408,9 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
                     <td className="py-2 text-slate-300">いつでもこのルール・役一覧ガイドを開閉</td>
                   </tr>
                   <tr className="border-b border-white/10">
-                    <td className="py-2 font-bold text-white">K キー</td>
+                    <td className="py-2 font-bold text-white">K キー / N キー</td>
                     <td className="py-2 text-slate-300">
-                      手番中に暗槓（複数候補時は選択パネル表示）または加槓を実行
+                      K：暗槓・加槓を実行、N：三人麻雀での抜北（北抜きドラ）を実行
                     </td>
                   </tr>
                   <tr>

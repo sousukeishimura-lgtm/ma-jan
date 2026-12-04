@@ -14,11 +14,12 @@ import {
 // 1. Procedural Tile Faces, Felt Normal Map, Ebony Wood & Center Hub Textures
 // ============================================================================
 
-const INK_SUMI = '#11161f';
-const INK_CRIMSON = '#b81414';
-const INK_RED_DORA = '#d61616';
-const INK_FOREST = '#0b6836';
-const INK_INDIGO = '#143c8c';
+const INK_SUMI = '#101622';
+const INK_CRIMSON = '#c4181e';
+const INK_RED_DORA = '#e01b22';
+const INK_FOREST = '#0b733d';
+const INK_INDIGO = '#15449c';
+const INK_GOLD_ACCENT = '#c7922e';
 
 const PIN_COORDS: Record<number, Array<[number, number, number, string]>> = {
   1: [[128, 176, 62, INK_CRIMSON]],
@@ -227,10 +228,18 @@ function drawPinDotPass(
   if (isOnePin) {
     const outerCol = mode === 'bump' ? '#2c2c2c' : INK_FOREST;
     g.beginPath();
-    g.arc(cx, cy, r * 0.88, 0, Math.PI * 2);
+    g.arc(cx, cy, r * 0.9, 0, Math.PI * 2);
     g.strokeStyle = ivoryTone;
-    g.lineWidth = 4.5;
+    g.lineWidth = 4.6;
     g.stroke();
+
+    if (mode === 'color') {
+      g.beginPath();
+      g.arc(cx, cy, r * 0.96, 0, Math.PI * 2);
+      g.strokeStyle = INK_GOLD_ACCENT;
+      g.lineWidth = 2.0;
+      g.stroke();
+    }
 
     const petals = 8;
     for (let k = 0; k < petals; k++) {
@@ -238,24 +247,24 @@ function drawPinDotPass(
       const px = cx + Math.cos(ang) * r * 0.62;
       const py = cy + Math.sin(ang) * r * 0.62;
       g.beginPath();
-      g.arc(px, py, r * 0.16, 0, Math.PI * 2);
+      g.arc(px, py, r * 0.165, 0, Math.PI * 2);
       g.fillStyle = k % 2 === 0 ? ivoryTone : outerCol;
       g.fill();
     }
 
     g.beginPath();
-    g.arc(cx, cy, r * 0.38, 0, Math.PI * 2);
+    g.arc(cx, cy, r * 0.39, 0, Math.PI * 2);
     g.fillStyle = ivoryTone;
     g.fill();
 
     g.beginPath();
-    g.arc(cx, cy, r * 0.25, 0, Math.PI * 2);
+    g.arc(cx, cy, r * 0.27, 0, Math.PI * 2);
     g.fillStyle = col;
     g.fill();
 
     g.beginPath();
-    g.arc(cx, cy, r * 0.09, 0, Math.PI * 2);
-    g.fillStyle = ivoryTone;
+    g.arc(cx, cy, r * 0.1, 0, Math.PI * 2);
+    g.fillStyle = mode === 'color' ? '#fce8b0' : ivoryTone;
     g.fill();
   } else {
     g.beginPath();
@@ -291,7 +300,7 @@ function drawTileSymbolsPass(
     const k = KANJI_NUMS[id];
     const numCol = resolveColor(mode, isRed ? INK_RED_DORA : INK_SUMI);
     g.font =
-      '900 114px "Noto Serif JP", "Hiragino Mincho ProN", "Yu Mincho", "IPAexMincho", serif';
+      '800 114px "Kaisei Tokumin", "Noto Serif JP", "Hiragino Mincho ProN", "Yu Mincho", "IPAexMincho", serif';
     g.fillStyle = numCol;
     g.strokeStyle = numCol;
     g.lineWidth = mode === 'bump' ? 5 : 3.2;
@@ -303,7 +312,7 @@ function drawTileSymbolsPass(
     g.strokeStyle = manCol;
     g.lineWidth = mode === 'bump' ? 5 : 3.0;
     g.font =
-      '900 110px "Noto Serif JP", "Hiragino Mincho ProN", "Yu Mincho", "IPAexMincho", serif';
+      '800 110px "Kaisei Tokumin", "Noto Serif JP", "Hiragino Mincho ProN", "Yu Mincho", "IPAexMincho", serif';
     g.strokeText('萬', 128, 248);
     g.fillText('萬', 128, 248);
   } else if (id < 18) {
@@ -400,7 +409,7 @@ function drawTileSymbolsPass(
       g.strokeStyle = col;
       g.lineWidth = mode === 'bump' ? 6 : 4.2;
       g.font =
-        '900 154px "Noto Serif JP", "Hiragino Mincho ProN", "Yu Mincho", "IPAexMincho", serif';
+        '800 154px "Kaisei Tokumin", "Noto Serif JP", "Hiragino Mincho ProN", "Yu Mincho", "IPAexMincho", serif';
       g.strokeText(lbl, 128, 182);
       g.fillText(lbl, 128, 182);
     }
@@ -410,12 +419,15 @@ function drawTileSymbolsPass(
     const dotCol = resolveColor(mode, INK_RED_DORA);
     g.fillStyle = dotCol;
     g.beginPath();
-    g.arc(214, 42, 14, 0, Math.PI * 2);
+    g.arc(214, 42, 15, 0, Math.PI * 2);
     g.fill();
     if (mode === 'color') {
-      g.fillStyle = '#efe6d0';
+      g.strokeStyle = '#f2c75c';
+      g.lineWidth = 2.6;
+      g.stroke();
+      g.fillStyle = '#fff5d4';
       g.beginPath();
-      g.arc(214, 42, 4.5, 0, Math.PI * 2);
+      g.arc(212, 39, 5, 0, Math.PI * 2);
       g.fill();
     }
   }
@@ -434,51 +446,58 @@ export function drawTileFaceAssets(id: number, isRed: boolean): TileFaceAssets {
   g.scale(2, 2);
 
   const bg = g.createLinearGradient(0, 0, 0, 352);
-  bg.addColorStop(0, '#f3ede0');
-  bg.addColorStop(0.52, '#ebe2ce');
-  bg.addColorStop(1, '#dfd2b7');
+  bg.addColorStop(0, isRed ? '#fdf6ec' : '#faf4e8');
+  bg.addColorStop(0.5, isRed ? '#f5ead6' : '#f1e7d2');
+  bg.addColorStop(1, isRed ? '#e9d6b8' : '#e4d6ba');
   g.fillStyle = bg;
   g.fillRect(0, 0, 256, 352);
 
+  // Subtle porcelain upper-left light bloom for vivid face clarity
+  const sheen = g.createRadialGradient(84, 72, 12, 128, 160, 220);
+  sheen.addColorStop(0, 'rgba(255, 253, 245, 0.36)');
+  sheen.addColorStop(1, 'rgba(255, 253, 245, 0)');
+  g.fillStyle = sheen;
+  g.fillRect(0, 0, 256, 352);
+
   let seed = 4219 + id * 131 + (isRed ? 77 : 0);
-  for (let i = 0; i < 1400; i++) {
+  for (let i = 0; i < 1200; i++) {
     seed = (seed * 1664525 + 1013904223) >>> 0;
     const x = (seed >>> 16) & 255;
     seed = (seed * 1664525 + 1013904223) >>> 0;
     const y = (seed >>> 16) % 352;
-    g.fillStyle = i % 2 === 0 ? 'rgba(255,252,240,0.06)' : 'rgba(92,76,50,0.038)';
+    g.fillStyle = i % 2 === 0 ? 'rgba(255,253,242,0.06)' : 'rgba(92,76,50,0.032)';
     g.fillRect(x, y, 2, 2);
   }
 
-  const leftAo = g.createLinearGradient(0, 0, 22, 0);
-  leftAo.addColorStop(0, 'rgba(42, 33, 20, 0.16)');
+  const leftAo = g.createLinearGradient(0, 0, 20, 0);
+  leftAo.addColorStop(0, 'rgba(42, 33, 20, 0.14)');
   leftAo.addColorStop(1, 'rgba(42, 33, 20, 0)');
   g.fillStyle = leftAo;
-  g.fillRect(0, 0, 22, 352);
+  g.fillRect(0, 0, 20, 352);
 
-  const rightAo = g.createLinearGradient(256, 0, 234, 0);
-  rightAo.addColorStop(0, 'rgba(42, 33, 20, 0.18)');
+  const rightAo = g.createLinearGradient(256, 0, 236, 0);
+  rightAo.addColorStop(0, 'rgba(42, 33, 20, 0.15)');
   rightAo.addColorStop(1, 'rgba(42, 33, 20, 0)');
   g.fillStyle = rightAo;
-  g.fillRect(234, 0, 22, 352);
+  g.fillRect(236, 0, 20, 352);
 
-  const topAo = g.createLinearGradient(0, 0, 0, 20);
-  topAo.addColorStop(0, 'rgba(50, 40, 24, 0.12)');
+  const topAo = g.createLinearGradient(0, 0, 0, 18);
+  topAo.addColorStop(0, 'rgba(50, 40, 24, 0.1)');
   topAo.addColorStop(1, 'rgba(50, 40, 24, 0)');
   g.fillStyle = topAo;
-  g.fillRect(0, 0, 256, 20);
+  g.fillRect(0, 0, 256, 18);
 
-  const botAo = g.createLinearGradient(0, 352, 0, 322);
-  botAo.addColorStop(0, 'rgba(34, 26, 15, 0.22)');
+  const botAo = g.createLinearGradient(0, 352, 0, 324);
+  botAo.addColorStop(0, 'rgba(34, 26, 15, 0.19)');
   botAo.addColorStop(1, 'rgba(34, 26, 15, 0)');
   g.fillStyle = botAo;
-  g.fillRect(0, 322, 256, 30);
+  g.fillRect(0, 324, 256, 28);
 
-  g.strokeStyle = 'rgba(130, 114, 86, 0.34)';
+  g.strokeStyle = isRed ? 'rgba(196, 54, 46, 0.42)' : 'rgba(146, 126, 92, 0.34)';
   g.lineWidth = 4;
   g.strokeRect(3, 3, 250, 346);
-  g.strokeStyle = 'rgba(255, 252, 240, 0.36)';
-  g.lineWidth = 1.5;
+  g.strokeStyle = isRed ? 'rgba(248, 212, 128, 0.56)' : 'rgba(255, 253, 242, 0.54)';
+  g.lineWidth = 1.6;
   g.strokeRect(7, 7, 242, 338);
 
   g.save();
@@ -518,13 +537,38 @@ export function drawFeltTextureCanvas(): HTMLCanvasElement {
   c.height = 1024;
   const g = c.getContext('2d')!;
 
-  const rad = g.createRadialGradient(512, 512, 48, 512, 512, 690);
-  rad.addColorStop(0, '#1b6a4b');
-  rad.addColorStop(0.46, '#135037');
-  rad.addColorStop(0.8, '#0c3926');
-  rad.addColorStop(1, '#072418');
+  const rad = g.createRadialGradient(512, 512, 36, 512, 512, 690);
+  rad.addColorStop(0, '#14573e');
+  rad.addColorStop(0.42, '#0d402c');
+  rad.addColorStop(0.76, '#07291c');
+  rad.addColorStop(1, '#03150e');
   g.fillStyle = rad;
   g.fillRect(0, 0, 1024, 1024);
+
+  // Tone-on-tone traditional Japanese Asanoha (hemp-leaf) diamond weave across the felt arena
+  g.save();
+  g.strokeStyle = 'rgba(238, 206, 136, 0.042)';
+  g.lineWidth = 1;
+  const tileStep = 64;
+  for (let gy = 0; gy < 1024 + tileStep; gy += tileStep) {
+    for (let gx = 0; gx < 1024 + tileStep; gx += tileStep) {
+      const cx = gx;
+      const cy = gy;
+      const half = tileStep * 0.5;
+      g.beginPath();
+      g.moveTo(cx, cy - half);
+      g.lineTo(cx + half, cy);
+      g.lineTo(cx, cy + half);
+      g.lineTo(cx - half, cy);
+      g.closePath();
+      g.moveTo(cx - half, cy);
+      g.lineTo(cx + half, cy);
+      g.moveTo(cx, cy - half);
+      g.lineTo(cx, cy + half);
+      g.stroke();
+    }
+  }
+  g.restore();
 
   let seed = 1337;
   for (let i = 0; i < 55000; i++) {
@@ -532,45 +576,88 @@ export function drawFeltTextureCanvas(): HTMLCanvasElement {
     const x = (seed >>> 16) & 1023;
     seed = (seed * 1664525 + 1013904223) >>> 0;
     const y = (seed >>> 16) & 1023;
-    g.fillStyle = i % 2 === 0 ? 'rgba(255,248,225,0.022)' : 'rgba(0,0,0,0.048)';
+    g.fillStyle = i % 2 === 0 ? 'rgba(255,244,214,0.018)' : 'rgba(0,0,0,0.056)';
     g.fillRect(x, y, 2, 1);
   }
 
-  const edgeW = 68;
+  const edgeW = 92;
   const topG = g.createLinearGradient(0, 0, 0, edgeW);
-  topG.addColorStop(0, 'rgba(0,0,0,0.48)');
+  topG.addColorStop(0, 'rgba(0,0,0,0.68)');
   topG.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = topG;
   g.fillRect(0, 0, 1024, edgeW);
 
   const botG = g.createLinearGradient(0, 1024, 0, 1024 - edgeW);
-  botG.addColorStop(0, 'rgba(0,0,0,0.48)');
+  botG.addColorStop(0, 'rgba(0,0,0,0.68)');
   botG.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = botG;
   g.fillRect(0, 1024 - edgeW, 1024, edgeW);
 
   const leftG = g.createLinearGradient(0, 0, edgeW, 0);
-  leftG.addColorStop(0, 'rgba(0,0,0,0.48)');
+  leftG.addColorStop(0, 'rgba(0,0,0,0.68)');
   leftG.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = leftG;
   g.fillRect(0, 0, edgeW, 1024);
 
   const rightG = g.createLinearGradient(1024, 0, 1024 - edgeW, 0);
-  rightG.addColorStop(0, 'rgba(0,0,0,0.48)');
+  rightG.addColorStop(0, 'rgba(0,0,0,0.68)');
   rightG.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = rightG;
   g.fillRect(1024 - edgeW, 0, edgeW, 1024);
 
-  // Subtle double brass inlay hairlines framing the river arena
-  g.strokeStyle = 'rgba(217, 178, 90, 0.36)';
-  g.lineWidth = 2;
+  // Subtle double antique-brass inlaid borders framing the arena + river zone
+  g.strokeStyle = 'rgba(228, 186, 94, 0.38)';
+  g.lineWidth = 2.0;
   g.strokeRect(86, 86, 852, 852);
-  g.strokeStyle = 'rgba(217, 178, 90, 0.14)';
-  g.lineWidth = 1;
-  g.strokeRect(94, 94, 836, 836);
-  g.strokeStyle = 'rgba(217, 178, 90, 0.22)';
+  g.strokeStyle = 'rgba(228, 186, 94, 0.16)';
+  g.lineWidth = 1.0;
+  g.strokeRect(95, 95, 834, 834);
+
+  // Ornamental Japanese corner filigree diamonds on the outer brass border
+  const cornerPts: Array<[number, number]> = [
+    [86, 86],
+    [938, 86],
+    [86, 938],
+    [938, 938],
+  ];
+  for (const [cx, cy] of cornerPts) {
+    g.save();
+    g.translate(cx, cy);
+    g.fillStyle = 'rgba(232, 192, 98, 0.56)';
+    g.beginPath();
+    g.moveTo(0, -10);
+    g.lineTo(10, 0);
+    g.lineTo(0, 10);
+    g.lineTo(-10, 0);
+    g.closePath();
+    g.fill();
+    g.strokeStyle = 'rgba(255, 242, 196, 0.5)';
+    g.lineWidth = 1.2;
+    g.stroke();
+    g.restore();
+  }
+
+  // Inner river-guide brass hairline + crisp L-bracket corner ticks
+  g.strokeStyle = 'rgba(228, 186, 94, 0.26)';
   g.lineWidth = 1.4;
   g.strokeRect(240, 240, 544, 544);
+
+  g.strokeStyle = 'rgba(244, 208, 118, 0.48)';
+  g.lineWidth = 2.4;
+  const bracketLen = 22;
+  const rCorners: Array<[number, number, number, number]> = [
+    [240, 240, 1, 1],
+    [784, 240, -1, 1],
+    [240, 784, 1, -1],
+    [784, 784, -1, -1],
+  ];
+  for (const [rx, ry, dx, dy] of rCorners) {
+    g.beginPath();
+    g.moveTo(rx + dx * bracketLen, ry);
+    g.lineTo(rx, ry);
+    g.lineTo(rx, ry + dy * bracketLen);
+    g.stroke();
+  }
 
   return c;
 }
@@ -639,7 +726,7 @@ export function drawEbonyWoodCanvas(): HTMLCanvasElement {
   c.width = 512;
   c.height = 128;
   const g = c.getContext('2d')!;
-  g.fillStyle = '#17100b';
+  g.fillStyle = '#160e09';
   g.fillRect(0, 0, 512, 128);
 
   for (let y = 0; y < 128; y++) {
@@ -648,9 +735,9 @@ export function drawEbonyWoodCanvas(): HTMLCanvasElement {
       Math.cos(y * 0.47) * 4 +
       Math.sin(y * 0.06) * 5;
     if (wave > 0) {
-      g.fillStyle = `rgba(58, 38, 24, ${(0.06 + wave * 0.01).toFixed(3)})`;
+      g.fillStyle = `rgba(74, 42, 22, ${(0.09 + wave * 0.011).toFixed(3)})`;
     } else {
-      g.fillStyle = `rgba(4, 2, 1, ${(0.2 - wave * 0.012).toFixed(3)})`;
+      g.fillStyle = `rgba(4, 2, 1, ${(0.28 - wave * 0.012).toFixed(3)})`;
     }
     g.fillRect(0, y, 512, 1);
   }
@@ -833,36 +920,51 @@ export function updateCenterHubCanvas(
 ): void {
   const g = canvas.getContext('2d')!;
 
-  g.fillStyle = '#0a0f0d';
+  const bgGrad = g.createRadialGradient(256, 256, 40, 256, 256, 360);
+  bgGrad.addColorStop(0, '#16243d');
+  bgGrad.addColorStop(1, '#0b1220');
+  g.fillStyle = bgGrad;
   g.fillRect(0, 0, 512, 512);
 
-  g.strokeStyle = '#6f592d';
-  g.lineWidth = 8;
+  g.strokeStyle = '#b98e3d';
+  g.lineWidth = 9;
   g.strokeRect(10, 10, 492, 492);
-  g.strokeStyle = 'rgba(204, 169, 98, 0.42)';
+  g.strokeStyle = 'rgba(248, 214, 128, 0.58)';
   g.lineWidth = 2;
   g.strokeRect(22, 22, 468, 468);
 
-  g.fillStyle = '#060a08';
+  // Corner brass filigree squares
+  g.fillStyle = '#d4a64a';
+  const corners = [
+    [22, 22],
+    [480, 22],
+    [22, 480],
+    [480, 480],
+  ];
+  for (const [cx, cy] of corners) {
+    g.fillRect(cx - 5, cy - 5, 10, 10);
+  }
+
+  g.fillStyle = '#09101d';
   g.fillRect(136, 134, 240, 244);
-  g.strokeStyle = 'rgba(184, 147, 72, 0.25)';
-  g.lineWidth = 2;
+  g.strokeStyle = 'rgba(228, 184, 88, 0.44)';
+  g.lineWidth = 2.2;
   g.strokeRect(136, 134, 240, 244);
 
   g.textAlign = 'center';
   g.textBaseline = 'middle';
 
-  g.fillStyle = '#e9e1cf';
-  g.font = '800 40px "Hiragino Sans", "Yu Gothic UI", sans-serif';
-  g.fillText(getRoundLabel(st), 256, 164);
+  g.fillStyle = '#fff5dc';
+  g.font = '800 42px "Kaisei Tokumin", "Hiragino Mincho ProN", "Yu Mincho", serif';
+  g.fillText(getRoundLabel(st), 256, 165);
 
-  g.fillStyle = '#d4ad58';
-  g.font = '700 25px ui-monospace, Menlo, Consolas, monospace';
-  g.fillText(`残 ${getRemainingDraws(st)}`, 256, 200);
+  g.fillStyle = '#f6cc68';
+  g.font = '800 30px "Barlow Condensed", "M PLUS 1p", "Hiragino Kaku Gothic ProN", sans-serif';
+  g.fillText(`残 ${getRemainingDraws(st)}`, 256, 205);
 
-  g.fillStyle = '#9aa8a1';
-  g.font = '600 19px "Hiragino Sans", sans-serif';
-  g.fillText(`${st.honba}本場 · 供託 ${st.riichiSticks}`, 256, 358);
+  g.fillStyle = '#c8d4e6';
+  g.font = '700 19px "M PLUS 1p", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif';
+  g.fillText(`${st.honba}本場 · 供託 ${st.riichiSticks}`, 256, 357);
 
   const pos = [
     { x: 256, y: 444, rot: 0 },
@@ -871,27 +973,78 @@ export function updateCenterHubCanvas(
     { x: 68, y: 256, rot: Math.PI / 2 },
   ];
 
-  for (let s = 0; s < 4; s++) {
+  const n = st.players.length;
+  if (n === 3) {
+    g.save();
+    g.translate(pos[2].x, pos[2].y);
+    g.fillStyle = 'rgba(18, 28, 46, 0.72)';
+    g.fillRect(-116, -24, 232, 48);
+    g.strokeStyle = 'rgba(201, 158, 73, 0.34)';
+    g.lineWidth = 1.5;
+    g.strokeRect(-116, -24, 232, 48);
+    g.fillStyle = 'rgba(228, 184, 88, 0.76)';
+    g.font = '700 22px "Kaisei Tokumin", "Hiragino Mincho ProN", serif';
+    g.fillText('三 人 麻 雀', 0, 1);
+    g.restore();
+  }
+
+  for (let s = 0; s < n; s++) {
     const p = st.players[s];
+    const vSeat = n === 3 && s === 2 ? 3 : s;
     const wind = WIND_LABELS[getSeatWind(st, s)];
     const isTurn = s === st.turn;
+    const isDealer = s === st.dealer;
     g.save();
-    g.translate(pos[s].x, pos[s].y);
-    g.rotate(pos[s].rot);
+    g.translate(pos[vSeat].x, pos[vSeat].y);
+    g.rotate(pos[vSeat].rot);
 
-    g.fillStyle = isTurn ? 'rgba(184, 147, 72, 0.18)' : 'rgba(255, 255, 255, 0.03)';
-    g.fillRect(-130, -30, 260, 60);
-    g.strokeStyle = isTurn ? '#c9a04c' : 'rgba(255, 255, 255, 0.09)';
-    g.lineWidth = isTurn ? 3 : 1.5;
-    g.strokeRect(-130, -30, 260, 60);
+    if (isTurn) {
+      const turnGrad = g.createLinearGradient(0, -32, 0, 32);
+      turnGrad.addColorStop(0, 'rgba(248, 212, 114, 0.34)');
+      turnGrad.addColorStop(1, 'rgba(202, 146, 40, 0.16)');
+      g.fillStyle = turnGrad;
+    } else {
+      g.fillStyle = 'rgba(255, 255, 255, 0.045)';
+    }
+    g.fillRect(-132, -31, 264, 62);
+    g.strokeStyle = isTurn ? '#fbe28c' : 'rgba(201, 158, 73, 0.28)';
+    g.lineWidth = isTurn ? 3.5 : 1.5;
+    g.strokeRect(-132, -31, 264, 62);
 
-    g.fillStyle = s === st.dealer ? '#e07a7a' : '#8d9b94';
-    g.font = '800 28px "Hiragino Sans", sans-serif';
-    g.fillText(wind, -86, 2);
+    // Luminous directional golden bar on active turn seat
+    if (isTurn) {
+      g.fillStyle = '#fff1b5';
+      g.fillRect(-118, -31, 236, 5);
+    }
 
-    g.fillStyle = isTurn ? '#f4ead2' : '#d5d2c7';
-    g.font = '700 32px ui-monospace, Menlo, Consolas, monospace';
-    g.fillText(p.score.toLocaleString(), 28, 2);
+    // Dealer / seat wind badge
+    if (isDealer) {
+      g.fillStyle = '#b91f24';
+      g.fillRect(-112, -19, 38, 38);
+      g.strokeStyle = '#f8d880';
+      g.lineWidth = 2;
+      g.strokeRect(-112, -19, 38, 38);
+      g.fillStyle = '#fff5d9';
+    } else {
+      g.fillStyle = isTurn ? '#fce49e' : '#b8c4d9';
+    }
+    g.font = '800 28px "Kaisei Tokumin", "Hiragino Mincho ProN", serif';
+    g.fillText(wind, -93, 1);
+
+    g.fillStyle = isTurn ? '#fff8e2' : '#ebe2cc';
+    g.font = '800 36px "Barlow Condensed", "M PLUS 1p", "DIN Alternate", sans-serif';
+    g.fillText(p.score.toLocaleString(), 24, 2);
+
+    // Subtle crimson accent dot when seat has declared Riichi
+    if (p.isRiichi) {
+      g.fillStyle = '#e53835';
+      g.beginPath();
+      g.arc(110, 0, 7, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = '#fde293';
+      g.lineWidth = 1.6;
+      g.stroke();
+    }
     g.restore();
   }
 }
@@ -906,6 +1059,7 @@ export const TD = 0.5;
 
 export interface TileMaterialLibrary {
   ivoryBodyMat: THREE.MeshPhysicalMaterial;
+  ivoryBodyDoraMat: THREE.MeshPhysicalMaterial;
   ivoryBodySelectedMat: THREE.MeshPhysicalMaterial;
   ivoryBodyRecommendMat: THREE.MeshPhysicalMaterial;
   ivoryBodyRiichiMat: THREE.MeshPhysicalMaterial;
@@ -917,6 +1071,7 @@ export interface TileMaterialLibrary {
   contactShadowMat: THREE.MeshBasicMaterial;
   tableShadowMat: THREE.MeshBasicMaterial;
   faceMats: Record<string, THREE.MeshStandardMaterial>;
+  faceMatsDora: Record<string, THREE.MeshStandardMaterial>;
   faceMatsHighlight: Record<string, THREE.MeshStandardMaterial>;
   faceMatsDim: Record<string, THREE.MeshStandardMaterial>;
   faceMatsSelected: Record<string, THREE.MeshStandardMaterial>;
@@ -945,62 +1100,76 @@ export function createTileMaterialLibrary(maxAnisotropy: number): TileMaterialLi
   ivoryGrainTex.anisotropy = aniso;
   textures.push(ivoryGrainTex);
 
+  // Polished antique-porcelain ivory tile body
   const ivoryBodyMat = new THREE.MeshPhysicalMaterial({
     map: ivoryGrainTex,
-    color: 0xffffff,
-    roughness: 0.54,
+    color: 0xfbf6ec,
+    roughness: 0.3,
     metalness: 0.0,
-    clearcoat: 0.1,
-    clearcoatRoughness: 0.58,
-    envMapIntensity: 0.14,
+    clearcoat: 0.64,
+    clearcoatRoughness: 0.18,
+    envMapIntensity: 0.42,
+  });
+
+  // Subtle gilded warm aura for Dora & Red Five tiles on 3D hand / table
+  const ivoryBodyDoraMat = new THREE.MeshPhysicalMaterial({
+    map: ivoryGrainTex,
+    color: 0xfff5d8,
+    emissive: 0xd99b22,
+    emissiveIntensity: 0.3,
+    roughness: 0.26,
+    metalness: 0.05,
+    clearcoat: 0.76,
+    clearcoatRoughness: 0.14,
+    envMapIntensity: 0.56,
   });
 
   const ivoryBodySelectedMat = new THREE.MeshPhysicalMaterial({
     map: ivoryGrainTex,
-    color: 0xf7ecd2,
-    emissive: 0x7c5115,
-    emissiveIntensity: 0.18,
-    roughness: 0.42,
+    color: 0xfbf1d8,
+    emissive: 0x8f5d16,
+    emissiveIntensity: 0.22,
+    roughness: 0.3,
     metalness: 0.02,
-    clearcoat: 0.22,
-    clearcoatRoughness: 0.42,
-    envMapIntensity: 0.22,
+    clearcoat: 0.58,
+    clearcoatRoughness: 0.2,
+    envMapIntensity: 0.42,
   });
 
   const ivoryBodyRecommendMat = new THREE.MeshPhysicalMaterial({
     map: ivoryGrainTex,
-    color: 0xfcf6e6,
-    emissive: 0x9e6818,
-    emissiveIntensity: 0.16,
-    roughness: 0.45,
-    metalness: 0.01,
-    clearcoat: 0.18,
-    clearcoatRoughness: 0.45,
-    envMapIntensity: 0.2,
+    color: 0xfef7e6,
+    emissive: 0xb3741a,
+    emissiveIntensity: 0.2,
+    roughness: 0.32,
+    metalness: 0.02,
+    clearcoat: 0.54,
+    clearcoatRoughness: 0.22,
+    envMapIntensity: 0.38,
   });
 
   const ivoryBodyRiichiMat = new THREE.MeshPhysicalMaterial({
     map: ivoryGrainTex,
-    color: 0xf5e9cc,
-    emissive: 0x855918,
-    emissiveIntensity: 0.14,
-    roughness: 0.44,
-    metalness: 0.01,
-    clearcoat: 0.2,
-    clearcoatRoughness: 0.46,
-    envMapIntensity: 0.2,
+    color: 0xfaeed0,
+    emissive: 0x9c6718,
+    emissiveIntensity: 0.18,
+    roughness: 0.32,
+    metalness: 0.02,
+    clearcoat: 0.55,
+    clearcoatRoughness: 0.22,
+    envMapIntensity: 0.38,
   });
 
   const ivoryBodyHighlightMat = new THREE.MeshPhysicalMaterial({
     map: ivoryGrainTex,
     color: 0xbce3ff,
     emissive: 0x0369a1,
-    emissiveIntensity: 0.48,
-    roughness: 0.34,
+    emissiveIntensity: 0.52,
+    roughness: 0.28,
     metalness: 0.04,
-    clearcoat: 0.3,
-    clearcoatRoughness: 0.32,
-    envMapIntensity: 0.3,
+    clearcoat: 0.52,
+    clearcoatRoughness: 0.22,
+    envMapIntensity: 0.44,
   });
 
   const ivoryBodyDimMat = new THREE.MeshStandardMaterial({
@@ -1010,27 +1179,28 @@ export function createTileMaterialLibrary(maxAnisotropy: number): TileMaterialLi
     envMapIntensity: 0.1,
   });
 
+  // Rich deep imperial-jade lacquered tile back with crisp bevel sheen
   const jadeBackCapMat = new THREE.MeshPhysicalMaterial({
-    color: 0x0c4c36,
-    roughness: 0.42,
-    metalness: 0.02,
-    clearcoat: 0.2,
-    clearcoatRoughness: 0.46,
-    envMapIntensity: 0.24,
+    color: 0x0a4b35,
+    roughness: 0.22,
+    metalness: 0.05,
+    clearcoat: 0.74,
+    clearcoatRoughness: 0.16,
+    envMapIntensity: 0.54,
   });
 
   const jadeBackDimMat = new THREE.MeshStandardMaterial({
-    color: 0x072b1e,
+    color: 0x052117,
     roughness: 0.68,
     metalness: 0.0,
     envMapIntensity: 0.1,
   });
 
   const seamMat = new THREE.MeshStandardMaterial({
-    color: 0x082e20,
-    roughness: 0.65,
+    color: 0x06261b,
+    roughness: 0.58,
     metalness: 0.02,
-    envMapIntensity: 0.12,
+    envMapIntensity: 0.16,
   });
 
   const shadowTex = createContactShadowTexture();
@@ -1039,17 +1209,18 @@ export function createTileMaterialLibrary(maxAnisotropy: number): TileMaterialLi
     map: shadowTex,
     transparent: true,
     depthWrite: false,
-    opacity: 0.68,
+    opacity: 0.78,
   });
   const tableShadowMat = new THREE.MeshBasicMaterial({
     map: shadowTex,
     transparent: true,
     depthWrite: false,
-    opacity: 0.54,
+    opacity: 0.68,
   });
 
   materials.push(
     ivoryBodyMat,
+    ivoryBodyDoraMat,
     ivoryBodySelectedMat,
     ivoryBodyRecommendMat,
     ivoryBodyRiichiMat,
@@ -1063,6 +1234,7 @@ export function createTileMaterialLibrary(maxAnisotropy: number): TileMaterialLi
   );
 
   const faceMats: Record<string, THREE.MeshStandardMaterial> = {};
+  const faceMatsDora: Record<string, THREE.MeshStandardMaterial> = {};
   const faceMatsHighlight: Record<string, THREE.MeshStandardMaterial> = {};
   const faceMatsDim: Record<string, THREE.MeshStandardMaterial> = {};
   const faceMatsSelected: Record<string, THREE.MeshStandardMaterial> = {};
@@ -1079,14 +1251,33 @@ export function createTileMaterialLibrary(maxAnisotropy: number): TileMaterialLi
     bumpTex.anisotropy = aniso;
     textures.push(colorTex, bumpTex);
 
-    const normal = new THREE.MeshStandardMaterial({
+    const normal = new THREE.MeshPhysicalMaterial({
       map: colorTex,
       bumpMap: bumpTex,
-      bumpScale: 0.022,
+      bumpScale: 0.026,
       color: 0xffffff,
-      roughness: 0.6,
+      roughness: 0.38,
       metalness: 0.0,
-      envMapIntensity: 0.11,
+      clearcoat: 0.42,
+      clearcoatRoughness: 0.24,
+      envMapIntensity: 0.24,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+
+    const dora = new THREE.MeshPhysicalMaterial({
+      map: colorTex,
+      bumpMap: bumpTex,
+      bumpScale: 0.026,
+      color: 0xfff6dc,
+      roughness: 0.28,
+      metalness: 0.04,
+      clearcoat: 0.66,
+      clearcoatRoughness: 0.16,
+      envMapIntensity: 0.42,
+      emissive: new THREE.Color(isRed ? 0xd45218 : 0xd99b22),
+      emissiveIntensity: 0.22,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
@@ -1095,11 +1286,11 @@ export function createTileMaterialLibrary(maxAnisotropy: number): TileMaterialLi
     const hi = new THREE.MeshStandardMaterial({
       map: colorTex,
       bumpMap: bumpTex,
-      bumpScale: 0.022,
+      bumpScale: 0.024,
       color: 0xc2e6ff,
-      roughness: 0.4,
+      roughness: 0.34,
       metalness: 0.03,
-      envMapIntensity: 0.24,
+      envMapIntensity: 0.28,
       emissive: new THREE.Color(0x0284c7),
       emissiveIntensity: 0.56,
       polygonOffset: true,
@@ -1107,16 +1298,18 @@ export function createTileMaterialLibrary(maxAnisotropy: number): TileMaterialLi
       polygonOffsetUnits: -1,
     });
 
-    const sel = new THREE.MeshStandardMaterial({
+    const sel = new THREE.MeshPhysicalMaterial({
       map: colorTex,
       bumpMap: bumpTex,
-      bumpScale: 0.022,
-      color: 0xfaf3df,
-      roughness: 0.48,
+      bumpScale: 0.026,
+      color: 0xfcf4df,
+      roughness: 0.34,
       metalness: 0.02,
-      envMapIntensity: 0.16,
-      emissive: new THREE.Color(0x9a6516),
-      emissiveIntensity: 0.14,
+      clearcoat: 0.48,
+      clearcoatRoughness: 0.22,
+      envMapIntensity: 0.26,
+      emissive: new THREE.Color(0xa66e16),
+      emissiveIntensity: 0.16,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
@@ -1136,10 +1329,11 @@ export function createTileMaterialLibrary(maxAnisotropy: number): TileMaterialLi
     });
 
     faceMats[key] = normal;
+    faceMatsDora[key] = dora;
     faceMatsHighlight[key] = hi;
     faceMatsSelected[key] = sel;
     faceMatsDim[key] = dim;
-    materials.push(normal, hi, sel, dim);
+    materials.push(normal, dora, hi, sel, dim);
   };
 
   for (let id = 0; id < 34; id++) {
@@ -1168,6 +1362,7 @@ export function createTileMaterialLibrary(maxAnisotropy: number): TileMaterialLi
 
   return {
     ivoryBodyMat,
+    ivoryBodyDoraMat,
     ivoryBodySelectedMat,
     ivoryBodyRecommendMat,
     ivoryBodyRiichiMat,
@@ -1179,6 +1374,7 @@ export function createTileMaterialLibrary(maxAnisotropy: number): TileMaterialLi
     contactShadowMat,
     tableShadowMat,
     faceMats,
+    faceMatsDora,
     faceMatsHighlight,
     faceMatsDim,
     faceMatsSelected,

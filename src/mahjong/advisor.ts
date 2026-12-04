@@ -43,6 +43,7 @@ export interface SelfLegalActions {
   ankans: number[];
   kakans: number[];
   canKyushu?: boolean;
+  canKita?: boolean;
 }
 
 export interface ClaimOptions {
@@ -62,6 +63,7 @@ export interface SourceWorldPos {
 export type SelfAction =
   | { type: 'tsumo' }
   | { type: 'kyushu' }
+  | { type: 'kita' }
   | { type: 'ankan'; tileId: number }
   | { type: 'kakan'; tileId: number }
   | { type: 'riichi'; tile: Tile; sourceWorldPos?: SourceWorldPos | null }
@@ -83,14 +85,20 @@ export type ClaimAction =
 export function getVisibleCounts(state: GameState, seat: number): Int8Array {
   const counts = new Int8Array(34);
   const me = state.players[seat];
+  const n = state.players.length;
 
   for (let i = 0; i < me.hand.length; i++) counts[me.hand[i].id]++;
 
-  for (let s = 0; s < 4; s++) {
+  for (let s = 0; s < n; s++) {
     const p = state.players[s];
     for (let m = 0; m < p.melds.length; m++) {
       const mt = p.melds[m].tiles;
       for (let j = 0; j < mt.length; j++) counts[mt[j].id]++;
+    }
+    if (p.kitaTiles) {
+      for (let kt = 0; kt < p.kitaTiles.length; kt++) {
+        counts[p.kitaTiles[kt].id]++;
+      }
     }
     for (let d = 0; d < p.discards.length; d++) {
       counts[p.discards[d].tile.id]++;
@@ -100,6 +108,13 @@ export function getVisibleCounts(state: GameState, seat: number): Int8Array {
   const indicators = getDoraIndicators(state);
   for (let k = 0; k < indicators.length; k++) {
     counts[indicators[k].id]++;
+  }
+
+  // Mark 2m..8m as unavailable in 3-player Sanma
+  if (n === 3) {
+    for (let id = 1; id <= 7; id++) {
+      counts[id] = 4;
+    }
   }
   return counts;
 }
@@ -112,8 +127,9 @@ export function calcSafetyScore(
 ): number {
   let minSafety = 1000;
   let hasRiichiOpp = false;
+  const n = state.players.length;
 
-  for (let s = 0; s < 4; s++) {
+  for (let s = 0; s < n; s++) {
     if (s === seat) continue;
     const opp = state.players[s];
     if (!opp.isRiichi) continue;
@@ -178,9 +194,17 @@ export function calcSafetyScore(
  * Shared isolation score (higher = safer/better to discard when tied on shanten & ukeire).
  * Expects `counts` AFTER decrementing the candidate tile.
  */
-export function isolationPenalty(tileId: number, counts: Int8Array): number {
+export function isolationPenalty(
+  tileId: number,
+  counts: Int8Array,
+  isSanma = false,
+): number {
   if (isHonor(tileId)) {
     return counts[tileId] === 0 ? 52 : 14;
+  }
+  // In 3-player Sanma, 1m (0) and 9m (8) have no adjacent number tiles and behave like honors
+  if (isSanma && (tileId === 0 || tileId === 8)) {
+    return counts[tileId] === 0 ? 48 : 14;
   }
   const num = (tileId % 9) + 1;
   let neighbors = 0;
@@ -193,16 +217,21 @@ export function isolationPenalty(tileId: number, counts: Int8Array): number {
 }
 
 function countDoraInHand(state: GameState, player: Player): number {
+  const playerCount: 3 | 4 = state.players.length === 3 ? 3 : 4;
   let all = player.hand.slice();
   for (let i = 0; i < player.melds.length; i++) {
     all = all.concat(player.melds[i].tiles);
   }
-  const info = countDora(all, getDoraIndicators(state), [], false);
-  return info.dora + info.red;
+  if (player.kitaTiles && player.kitaTiles.length > 0) {
+    all = all.concat(player.kitaTiles);
+  }
+  const info = countDora(all, getDoraIndicators(state), [], false, playerCount);
+  const kitaBonus = state.rules.kitaDora && player.kitaTiles ? player.kitaTiles.length : 0;
+  return info.dora + info.red + kitaBonus;
 }
 
 function hasRiichiOpponent(state: GameState, seat: number): boolean {
-  for (let s = 0; s < 4; s++) {
+  for (let s = 0; s < state.players.length; s++) {
     if (s !== seat && state.players[s].isRiichi) return true;
   }
   return false;
@@ -229,6 +258,8 @@ function rankEfficiencyDiscards(
   const counts = toCounts(player.hand);
   const meldCount = player.melds.length;
   const doraIndicators = getDoraIndicators(state);
+  const isSanma = state.players.length === 3;
+  const playerCount: 3 | 4 = isSanma ? 3 : 4;
 
   const uniqueById: Record<number, Tile> = {};
   for (let i = 0; i < legalDiscards.length; i++) {
@@ -244,10 +275,10 @@ function rankEfficiencyDiscards(
     const id = tile.id;
 
     counts[id]--;
-    const evalRes = calcUkeire(counts, meldCount, visibleCounts);
-    const doraVal = countTileDoraValue(tile, doraIndicators);
+    const evalRes = calcUkeire(counts, meldCount, visibleCounts, isSanma);
+    const doraVal = countTileDoraValue(tile, doraIndicators, playerCount);
     const doraPenalty = doraVal * 18 + (tile.isRed ? 16 : 0);
-    const tieScore = isolationPenalty(id, counts) - doraPenalty;
+    const tieScore = isolationPenalty(id, counts, isSanma) - doraPenalty;
     counts[id]++;
 
     ranked.push({
@@ -405,6 +436,7 @@ export function decideSelfAction(
 ): SelfAction {
   const level = state.aiLevel || 2;
   const player = state.players[seat];
+  const isSanma = state.players.length === 3;
 
   if (legal.canTsumo) {
     return { type: 'tsumo' };
@@ -418,6 +450,9 @@ export function decideSelfAction(
   }
 
   if (player.isRiichi) {
+    if (legal.canKita) {
+      return { type: 'kita' };
+    }
     if (legal.ankans.length > 0 && level >= 2) {
       return { type: 'ankan', tileId: legal.ankans[0] };
     }
@@ -427,6 +462,21 @@ export function decideSelfAction(
   const visibleCounts = getVisibleCounts(state, seat);
   const rem = getRemainingDraws(state);
 
+  // Sanma Kita extraction: extract North unless protecting a close Kokushi or already Tenpai using North
+  if (legal.canKita) {
+    const handCounts = toCounts(player.hand);
+    const protectKokushi =
+      player.melds.length === 0 &&
+      handCounts[30] === 1 &&
+      calcKokushiShanten(handCounts) <= 1;
+    if (!protectKokushi) {
+      const curBest = rankEfficiencyDiscards(state, seat, legal.discards, visibleCounts)[0];
+      if (!curBest || curBest.shanten >= 1 || curBest.tile.id === 30) {
+        return { type: 'kita' };
+      }
+    }
+  }
+
   if (legal.riichiDiscards.length > 0) {
     let bestRiichiTile: Tile | null = null;
     let bestWaitRemain = 0;
@@ -434,7 +484,7 @@ export function decideSelfAction(
     for (let r = 0; r < legal.riichiDiscards.length; r++) {
       const rt = legal.riichiDiscards[r];
       counts[rt.id]--;
-      const uk = calcUkeire(counts, player.melds.length, visibleCounts);
+      const uk = calcUkeire(counts, player.melds.length, visibleCounts, isSanma);
       counts[rt.id]++;
       if (uk.ukeire > bestWaitRemain) {
         bestWaitRemain = uk.ukeire;
@@ -502,9 +552,9 @@ export function decideSelfAction(
       const afterCounts = toCounts(player.hand);
       if (afterCounts[tileId] < 4) return false;
       afterCounts[tileId] -= 4;
-      const afterShanten = calcShanten(afterCounts, player.melds.length + 1, ownUsed);
+      const afterShanten = calcShanten(afterCounts, player.melds.length + 1, ownUsed, isSanma);
       if (afterShanten > bestEff.shanten) return false;
-      const afterUk = calcUkeire(afterCounts, player.melds.length + 1, visibleCounts);
+      const afterUk = calcUkeire(afterCounts, player.melds.length + 1, visibleCounts, isSanma);
       if (afterUk.ukeire <= 0) return false;
       if (afterShanten === bestEff.shanten && afterUk.ukeire < Math.ceil(bestEff.ukeire * 0.7)) {
         return false;
@@ -531,6 +581,7 @@ export function decideClaimAction(
   options: ClaimOptions,
 ): ClaimAction {
   const level = state.aiLevel || 2;
+  const isSanma = state.players.length === 3;
 
   if (options.canRon) {
     return { type: 'ron' };
@@ -541,7 +592,7 @@ export function decideClaimAction(
   if (!lastDiscard) return { type: 'pass' };
 
   const currentCounts = toCounts(player.hand);
-  const currentShanten = calcShanten(currentCounts, player.melds.length);
+  const currentShanten = calcShanten(currentCounts, player.melds.length, undefined, isSanma);
   const rem = getRemainingDraws(state);
 
   // Respect opponent Riichi — don't open a slow hand against Riichi
@@ -585,7 +636,7 @@ export function decideClaimAction(
       const dt = nextHand[j];
       if (forbiddenIds.includes(dt.id)) continue;
       nextCounts[dt.id]--;
-      const sh = calcShanten(nextCounts, nextMelds.length);
+      const sh = calcShanten(nextCounts, nextMelds.length, undefined, isSanma);
       nextCounts[dt.id]++;
       if (sh < bestPostShanten) bestPostShanten = sh;
     }
@@ -616,7 +667,7 @@ export function decideClaimAction(
           ownUsed[nextMelds[mi].tiles[ti].id]++;
         }
       }
-      const afterSh = calcShanten(toCounts(nextHand), nextMelds.length, ownUsed);
+      const afterSh = calcShanten(toCounts(nextHand), nextMelds.length, ownUsed, isSanma);
       const isYakuhai = hasYakuhaiMeld(state, seat, [nextMeld]);
       if (afterSh <= currentShanten && afterSh <= 1 && (afterSh === 0 || isYakuhai)) {
         const minkanProb = level >= 3 ? 0.45 : 0.25;
@@ -804,7 +855,8 @@ export function computeWaitDetails(
   const expectedLen = 13 - 3 * player.melds.length;
   if (hand13.length !== expectedLen) return null;
 
-  const waitIds = getWaitingTiles(hand13, player.melds);
+  const isSanma = state.players.length === 3;
+  const waitIds = getWaitingTiles(hand13, player.melds, isSanma, player.kitaTiles);
   if (waitIds.length === 0) return null;
 
   const visible = getVisibleCounts(state, seat);
@@ -821,7 +873,7 @@ export function computeWaitDetails(
     player.isTempFuriten ||
     player.isRiichiFuriten ||
     isDiscardWaitFuriten ||
-    isDiscardFuriten(hand13, player.melds, player.discards);
+    isDiscardFuriten(hand13, player.melds, player.discards, isSanma, player.kitaTiles);
 
   const waits: WaitTileDetail[] = [];
   let totalRemaining = 0;
@@ -835,6 +887,7 @@ export function computeWaitDetails(
     const fullHand = hand13.concat([syntheticWinTile]);
 
     const ronScore = evaluateBestScore(fullHand, player.melds, syntheticWinTile, {
+      kitaTiles: player.kitaTiles,
       isTsumo: false,
       isDealer,
       isRiichi,
@@ -846,6 +899,7 @@ export function computeWaitDetails(
       rules: state.rules,
     });
     const tsumoScore = evaluateBestScore(fullHand, player.melds, syntheticWinTile, {
+      kitaTiles: player.kitaTiles,
       isTsumo: true,
       isDealer,
       isRiichi,
@@ -995,6 +1049,8 @@ function rankDiscardCandidates(
   ctx: DiscardEvalContext,
 ): DiscardCandidateEval[] {
   const handCounts = toCounts(hand);
+  const isSanma = ctx.state ? ctx.state.players.length === 3 : false;
+  const playerCount: 3 | 4 = isSanma ? 3 : 4;
   const evals: DiscardCandidateEval[] = [];
 
   for (let i = 0; i < candidatesPool.length; i++) {
@@ -1002,11 +1058,11 @@ function rankDiscardCandidates(
     const id = t.id;
 
     handCounts[id]--;
-    const res = calcUkeire(handCounts, ctx.meldCount, ctx.visibleCounts);
-    const iso = isolationPenalty(id, handCounts);
+    const res = calcUkeire(handCounts, ctx.meldCount, ctx.visibleCounts, isSanma);
+    const iso = isolationPenalty(id, handCounts, isSanma);
     handCounts[id]++;
 
-    const doraValue = countTileDoraValue(t, ctx.doraIndicators);
+    const doraValue = countTileDoraValue(t, ctx.doraIndicators, playerCount);
     const isDora = doraValue > 0;
     let score = -res.shanten * 1000 + res.ukeire * 15 + iso;
 

@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   GameMode,
   GameState,
+  M_LEAGUE_RULES,
   RoundResult,
+  SANMA_RULES,
   Tile,
   calcShanten,
   createGameState,
@@ -221,9 +223,11 @@ function computeHoverFeedback(
   } else if (!assistOn) {
     result = { waitPopup: null, tooltipText: '' };
   } else {
-    const isDoraTile = isTileDora(tile, getDoraIndicators(st));
+    const pCount: 3 | 4 = st.players.length === 3 ? 3 : 4;
+    const isSanma = pCount === 3;
+    const isDoraTile = isTileDora(tile, getDoraIndicators(st), pCount);
     const doraTag = tile.isRed ? ' [赤ドラ]' : isDoraTile ? ' [ドラ]' : '';
-    const sh = calcShanten(toCounts(subHand), player.melds.length);
+    const sh = calcShanten(toCounts(subHand), player.melds.length, undefined, isSanma);
     result = {
       waitPopup: null,
       tooltipText: `${tileToLabel(tile)}${doraTag} · 切ると ${sh}向聴（あと${sh}手で聴牌）`,
@@ -247,8 +251,13 @@ export default function App() {
   const screenRef = useRef<AppScreenState>('title');
 
   const [mode, setMode] = useState<GameMode>('hanchan');
+  const [playerCount, setPlayerCount] = useState<3 | 4>(() => {
+    const p = new URLSearchParams(window.location.search).get('players');
+    return p === '3' ? 3 : 4;
+  });
   const [aiLevel, setAiLevel] = useState<number>(2);
   const modeRef = useRef<GameMode>('hanchan');
+  const playerCountRef = useRef<3 | 4>(playerCount);
   const aiLevelRef = useRef<number>(2);
 
   const [gameState, setGameState] = useState<GameState | null>(null);
@@ -386,6 +395,10 @@ export default function App() {
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
+
+  useEffect(() => {
+    playerCountRef.current = playerCount;
+  }, [playerCount]);
 
   useEffect(() => {
     aiLevelRef.current = aiLevel;
@@ -949,7 +962,12 @@ export default function App() {
   );
 
   const startNewGame = useCallback(
-    (opts?: { practice?: boolean; practiceMode?: GameMode; practiceAiLevel?: number }) => {
+    (opts?: {
+      practice?: boolean;
+      practiceMode?: GameMode;
+      practiceAiLevel?: number;
+      playerCount?: 3 | 4;
+    }) => {
       if (isOnlineMatchRef.current || onlineRoomRef.current) {
         onlineAdapterRef.current?.leaveRoom();
         setOnlineRoom(null);
@@ -965,6 +983,7 @@ export default function App() {
 
       const practice = opts?.practice ?? false;
       const runMode = opts?.practiceMode ?? modeRef.current;
+      const runPlayers: 3 | 4 = practice ? 4 : opts?.playerCount ?? playerCountRef.current;
       const runAiLevel = opts?.practiceAiLevel ?? aiLevelRef.current;
 
       promptResolveRef.current = null;
@@ -1003,9 +1022,15 @@ export default function App() {
       }
 
       const st = createGameState({
-        rules: { mode: runMode },
+        rules:
+          runPlayers === 3
+            ? { ...SANMA_RULES, mode: runMode }
+            : { ...M_LEAGUE_RULES, mode: runMode },
         aiLevel: runAiLevel,
-        names: ['あなた', 'CPU 南', 'CPU 西', 'CPU 北'],
+        names:
+          runPlayers === 3
+            ? ['あなた', 'CPU 南', 'CPU 西']
+            : ['あなた', 'CPU 南', 'CPU 西', 'CPU 北'],
       });
       stateRef.current = st;
       setGameState(st);
@@ -1161,10 +1186,17 @@ export default function App() {
     sceneRef.current = scene;
 
     // Seed a live 3D preview hand on the table for the Title Screen centerpiece
+    const previewPlayers = playerCountRef.current;
     const preview = createGameState({
       seed: 20261124,
-      rules: { mode: 'hanchan' },
-      names: ['あなた', 'CPU 南', 'CPU 西', 'CPU 北'],
+      rules:
+        previewPlayers === 3
+          ? { ...SANMA_RULES, mode: 'hanchan' }
+          : { ...M_LEAGUE_RULES, mode: 'hanchan' },
+      names:
+        previewPlayers === 3
+          ? ['あなた', 'CPU 南', 'CPU 西']
+          : ['あなた', 'CPU 南', 'CPU 西', 'CPU 北'],
     });
     startNewRound(preview);
     // Give seat 0 a 14th drawn tile for showcase symmetry
@@ -1522,7 +1554,7 @@ export default function App() {
             for (let wi = curSt.drawCursor; wi < curSt.drawLimit && sources.length < need; wi++) {
               if (curSt.wall[wi].id === tid) sources.push({ arr: curSt.wall, idx: wi });
             }
-            for (let s = 1; s < 4 && sources.length < need; s++) {
+            for (let s = 1; s < curSt.players.length && sources.length < need; s++) {
               const h = curSt.players[s].hand;
               for (let hi = 0; hi < h.length && sources.length < need; hi++) {
                 if (h[hi].id === tid) sources.push({ arr: h, idx: hi });
@@ -1868,10 +1900,22 @@ export default function App() {
         return;
       }
 
-      // Keyboard navigation across the player's 3D hand tiles
+      // Keyboard navigation & action shortcuts during active self/claim prompts
       const prompt = activePromptRef.current;
       const st = stateRef.current;
       if (prompt?.type === 'self' && st) {
+        if (ev.key === ' ' && prompt.legal.canTsumo) {
+          ev.preventDefault();
+          resolveHumanPrompt({ type: 'tsumo' });
+          return;
+        }
+
+        if ((ev.key === 'r' || ev.key === 'R') && prompt.legal.riichiDiscards.length > 0) {
+          ev.preventDefault();
+          toggleRiichiSelect(!riichiSelectRef.current);
+          return;
+        }
+
         const ordered = splitPlayerHand(st.players[0]).ordered;
         if (ordered.length === 0) return;
 
@@ -1890,6 +1934,9 @@ export default function App() {
           sceneRef.current?.setHighlightTileId(t.id);
           handle3DTileHover(t);
           syncInteractionTo3D();
+        } else if ((ev.key === 'n' || ev.key === 'N') && !riichiSelectRef.current && prompt.legal.canKita) {
+          ev.preventDefault();
+          resolveHumanPrompt({ type: 'kita' });
         } else if ((ev.key === 'k' || ev.key === 'K') && !riichiSelectRef.current) {
           if (prompt.legal.ankans.length === 1) {
             ev.preventDefault();
@@ -1922,6 +1969,24 @@ export default function App() {
             handle3DTileClick(t, worldPos);
           }
         }
+      } else if (prompt?.type === 'claim') {
+        if (ev.key === ' ' && prompt.options.canRon) {
+          ev.preventDefault();
+          resolveHumanPrompt({ type: 'ron' });
+        } else if (ev.key === 'x' || ev.key === 'X') {
+          ev.preventDefault();
+          resolveHumanPrompt({ type: 'pass' });
+        } else if ((ev.key === 'c' || ev.key === 'C') && prompt.options.chiOptions.length > 0) {
+          ev.preventDefault();
+          if (prompt.options.chiOptions.length === 1) {
+            resolveHumanPrompt({ type: 'chi', tiles: prompt.options.chiOptions[0] });
+          } else {
+            setSubChoices({ type: 'chi', candidates: prompt.options.chiOptions });
+          }
+        } else if ((ev.key === 'k' || ev.key === 'K') && prompt.options.minkanOptions.length > 0) {
+          ev.preventDefault();
+          resolveHumanPrompt({ type: 'minkan', tiles: prompt.options.minkanOptions[0] });
+        }
       }
     };
 
@@ -1937,6 +2002,7 @@ export default function App() {
     startNewGame,
     syncInteractionTo3D,
     toggleMute,
+    toggleRiichiSelect,
     winCinematic,
   ]);
 
@@ -1950,33 +2016,35 @@ export default function App() {
 
   if (curState) {
     const human = curState.players[0];
+    const isSanma = curState.players.length === 3;
     humanHandCount = human.hand.length;
     humanRiverCount = human.discards.length;
     const baseHand = human.drawnTile
       ? human.hand.filter((t) => t.uid !== human.drawnTile!.uid)
       : human.hand;
     if (baseHand.length === 13 - 3 * human.melds.length) {
-      const waits = getWaitingTiles(baseHand, human.melds);
+      const waits = getWaitingTiles(baseHand, human.melds, isSanma, human.kitaTiles);
       if (waits.length > 0) {
         waitHintText = `聴牌: ${waits.map(idToLabel).join('・')}`;
         currentTenpaiPopup = computeWaitDetails(curState, 0, baseHand, {
           mode: 'current_tenpai',
         });
       } else {
-        const sh = calcShanten(toCounts(baseHand), human.melds.length);
+        const sh = calcShanten(toCounts(baseHand), human.melds.length, undefined, isSanma);
         waitHintText = assistEnabled ? `${sh}向聴（あと${sh}手）` : `${sh}向聴`;
       }
       isFuriten =
         human.isTempFuriten ||
         human.isRiichiFuriten ||
-        isDiscardFuriten(baseHand, human.melds, human.discards);
+        isDiscardFuriten(baseHand, human.melds, human.discards, isSanma, human.kitaTiles);
     }
   }
 
   return (
     <main
-      className="relative w-screen h-screen overflow-hidden bg-[#091913]"
+      className="relative w-screen h-screen overflow-hidden bg-[#040707]"
       data-screen={screen}
+      data-player-count={curState ? curState.players.length : playerCount}
       data-online={isOnlineMatch ? '1' : '0'}
       data-room-code={onlineRoom?.roomCode ?? ''}
       data-turn={curState ? curState.turn : -1}
@@ -2009,8 +2077,35 @@ export default function App() {
       {screen === 'title' && (!onlineRoom || onlineRoom.phase !== 'lobby') && (
         <TitleOverlay
           mode={mode}
+          playerCount={playerCount}
           aiLevel={aiLevel}
+          stats={stats}
           onChangeMode={setMode}
+          onChangePlayerCount={(nextCount) => {
+            setPlayerCount(nextCount);
+            playerCountRef.current = nextCount;
+            // Live-update the 3D title preview table so switching 4p/3p visually updates the table
+            if (screenRef.current === 'title' && sceneRef.current) {
+              const preview = createGameState({
+                seed: 20261124,
+                rules:
+                  nextCount === 3
+                    ? { ...SANMA_RULES, mode: modeRef.current }
+                    : { ...M_LEAGUE_RULES, mode: modeRef.current },
+                names:
+                  nextCount === 3
+                    ? ['あなた', 'CPU 南', 'CPU 西']
+                    : ['あなた', 'CPU 南', 'CPU 西', 'CPU 北'],
+              });
+              startNewRound(preview);
+              const extraDraw = preview.wall[preview.drawCursor++];
+              preview.players[0].drawnTile = extraDraw;
+              preview.players[0].hand.push(extraDraw);
+              stateRef.current = preview;
+              setGameState(preview);
+              sceneRef.current.syncState(preview, { event: 'round_start' });
+            }
+          }}
           onChangeAiLevel={setAiLevel}
           onStart={() => startNewGame({ practice: false })}
           onOpenOnline={() => {
@@ -2230,6 +2325,7 @@ export default function App() {
       {screen === 'paused' && (
         <PauseModal
           mode={mode}
+          playerCount={playerCount}
           aiLevel={aiLevel}
           tempo={tempo}
           volume={volume}
@@ -2239,6 +2335,7 @@ export default function App() {
           isOnline={isOnlineMatch}
           onLeaveOnline={handleLeaveOnlineRoom}
           onChangeMode={setMode}
+          onChangePlayerCount={setPlayerCount}
           onChangeAiLevel={setAiLevel}
           onChangeTempo={handleChangeTempo}
           onChangeVolume={handleChangeVolume}

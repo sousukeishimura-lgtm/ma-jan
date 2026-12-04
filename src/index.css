@@ -1,5 +1,36 @@
 @import "tailwindcss";
 
+:root {
+  color-scheme: dark;
+
+  /* Mahjong Soul-inspired Japanese Game Palette: Washi x Deep Indigo Lacquer x Brass Gold x Vermilion */
+  --mjs-washi: #f4ecdc;
+  --mjs-washi-deep: #e5d6b8;
+  --mjs-washi-card: #fbf6ea;
+  --mjs-washi-inset: #ece0c7;
+  --mjs-washi-border: #b8944f;
+  --mjs-ink: #1e1710;
+  --mjs-ink-soft: #4d3f2f;
+  --mjs-ink-muted: #76644e;
+
+  --mjs-lacquer: #131c2e;
+  --mjs-lacquer-deep: #0b111d;
+  --mjs-lacquer-hi: #1f2e4a;
+  --mjs-lacquer-text: #f7efdc;
+  --mjs-lacquer-muted: #b7c2d6;
+
+  --mjs-gold: #e4b853;
+  --mjs-gold-hi: #fae094;
+  --mjs-gold-deep: #9c6f1f;
+  --mjs-crimson: #c2282d;
+  --mjs-crimson-deep: #7f1419;
+  --mjs-jade: #1b6f58;
+  --mjs-cobalt: #204d8c;
+  --mjs-amber: #c96f18;
+  --mjs-wood: #4c331e;
+  --mjs-wood-hi: #6d4a2b;
+}
+
 @layer base {
   html,
   body,
@@ -9,25 +40,231 @@
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background-color: #070b09;
-    color: #efe9dc;
-    font-family: "Zen Kaku Gothic New", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", "Meiryo", "Noto Sans CJK JP", system-ui, -apple-system, sans-serif;
+    background-color: #0a1019;
+    color: var(--mjs-lacquer-text);
+    font-family: "M PLUS 1p", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", system-ui, sans-serif;
     user-select: none;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
+
+  button:focus-visible {
+    outline: 2px solid #f2cc6c;
+    outline-offset: 2px;
+  }
+
+  input[type="checkbox"] {
+    accent-color: #b72328;
+  }
 }
 
-.font-serif-jp {
-  font-family: "Shippori Mincho", "Hiragino Mincho ProN", "Yu Mincho", "MS PMincho", "Noto Serif CJK JP", "Noto Serif JP", Georgia, serif;
+/* --------------------------------------------------------------------------
+ * Typography Roles (No Shippori Mincho, No Coding Monospace)
+ * -------------------------------------------------------------------------- */
+
+.font-brush {
+  font-family: "Yuji Boku", "Kaisei Tokumin", "Hiragino Mincho ProN", "Yu Mincho", serif;
+  font-weight: 400;
 }
 
-.font-mono {
-  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+.font-call {
+  font-family: "Noto Sans JP", "M PLUS 1p", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", sans-serif;
+  font-weight: 900;
+}
+
+.font-wa-title {
+  font-family: "Kaisei Tokumin", "Hiragino Mincho ProN", "Yu Mincho", "MS PMincho", Georgia, serif;
+}
+
+.font-ui {
+  font-family: "M PLUS 1p", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", sans-serif;
+}
+
+.font-score {
+  font-family: "Barlow Condensed", "M PLUS 1p", "DIN Alternate", "Arial Narrow", sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* --------------------------------------------------------------------------
+ * Game Text Treatments (Thick Dark Outline & Metallic Gradients)
+ * -------------------------------------------------------------------------- */
+
+.mjs-stroke-dark {
+  text-shadow:
+    -2px -2px 0 #140e09,
+    0 -2px 0 #140e09,
+    2px -2px 0 #140e09,
+    -2px 0 0 #140e09,
+    2px 0 0 #140e09,
+    -2px 2px 0 #140e09,
+    0 2px 0 #140e09,
+    2px 2px 0 #140e09,
+    0 4px 10px rgba(8, 5, 3, 0.78);
+}
+
+.mjs-stroke-dark-sm {
+  text-shadow:
+    -1.2px -1.2px 0 #140e09,
+    1.2px -1.2px 0 #140e09,
+    -1.2px 1.2px 0 #140e09,
+    1.2px 1.2px 0 #140e09,
+    0 2px 5px rgba(8, 5, 3, 0.72);
+}
+
+/* background-clip:text conflicts with text-shadow, so use filter drop-shadow */
+.mjs-text-gold {
+  background: linear-gradient(180deg, #fff9dd 0%, #f8dc82 42%, #dfa639 76%, #b97d1c 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 2px 0 #2a1806) drop-shadow(0 4px 10px rgba(0, 0, 0, 0.75));
+}
+
+.mjs-text-crimson {
+  background: linear-gradient(180deg, #fff3cc 0%, #ffb56b 36%, #e44438 72%, #9e151a 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 2px 0 #260708) drop-shadow(0 5px 12px rgba(0, 0, 0, 0.8));
+}
+
+.mjs-text-jade {
+  background: linear-gradient(180deg, #f0fffa 0%, #a5f6e8 42%, #39b59c 78%, #166a58 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 2px 0 #07221c) drop-shadow(0 5px 12px rgba(0, 0, 0, 0.8));
+}
+
+/* --------------------------------------------------------------------------
+ * Commercial Japanese Game Surfaces (Opaque Washi & Deep Indigo Lacquer)
+ * -------------------------------------------------------------------------- */
+
+.mjs-panel-washi {
+  background:
+    radial-gradient(ellipse at 20% 0%, rgba(255, 253, 246, 0.72) 0%, transparent 60%),
+    radial-gradient(ellipse at 85% 100%, rgba(206, 182, 136, 0.42) 0%, transparent 55%),
+    linear-gradient(180deg, #f7f0e1 0%, #f1e6cf 56%, #e7d8ba 100%);
+  color: var(--mjs-ink);
+  border: 2px solid #b89146;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 250, 236, 0.75),
+    inset 0 0 0 4px rgba(184, 145, 70, 0.22),
+    0 22px 58px rgba(4, 8, 16, 0.82),
+    0 4px 0 #5b4118;
+}
+
+.mjs-panel-lacquer {
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(44, 66, 108, 0.28) 0%, transparent 62%),
+    linear-gradient(180deg, #152034 0%, #0e1626 56%, #080d17 100%);
+  color: var(--mjs-lacquer-text);
+  border: 2px solid #c89c46;
+  box-shadow:
+    inset 0 1px 0 rgba(250, 224, 148, 0.32),
+    inset 0 0 0 3px rgba(201, 158, 73, 0.14),
+    0 18px 46px rgba(2, 5, 10, 0.86),
+    0 3px 0 #463010;
+}
+
+.mjs-playing-vignette {
+  background: radial-gradient(
+    ellipse 76% 68% at 50% 48%,
+    rgba(0, 0, 0, 0) 52%,
+    rgba(2, 5, 7, 0.24) 80%,
+    rgba(2, 4, 6, 0.56) 100%
+  );
+}
+
+.mjs-plate-chamfer {
+  clip-path: polygon(
+    9px 0%,
+    calc(100% - 9px) 0%,
+    100% 9px,
+    100% calc(100% - 9px),
+    calc(100% - 9px) 100%,
+    9px 100%,
+    0% calc(100% - 9px),
+    0% 9px
+  );
+}
+
+.mjs-plate-chamfer-sm {
+  clip-path: polygon(
+    6px 0%,
+    calc(100% - 6px) 0%,
+    100% 6px,
+    100% calc(100% - 6px),
+    calc(100% - 6px) 100%,
+    6px 100%,
+    0% calc(100% - 6px),
+    0% 6px
+  );
+}
+
+.mjs-btn-bevel {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 252, 238, 0.55),
+    inset 0 -2px 0 rgba(16, 10, 4, 0.42),
+    0 4px 0 rgba(18, 12, 6, 0.72),
+    0 8px 18px rgba(3, 6, 14, 0.55);
+  transition: transform 90ms ease-out, filter 120ms ease-out, box-shadow 90ms ease-out;
+}
+
+.mjs-btn-bevel:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.mjs-btn-bevel:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 252, 238, 0.4),
+    inset 0 -1px 0 rgba(16, 10, 4, 0.35),
+    0 2px 0 rgba(18, 12, 6, 0.75),
+    0 4px 10px rgba(3, 6, 14, 0.45);
+}
+
+.mjs-input-washi {
+  background-color: #fbf6eb;
+  color: var(--mjs-ink);
+  border: 1.5px solid #b59150;
+  box-shadow: inset 0 1px 3px rgba(52, 36, 14, 0.16);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.mjs-input-washi::placeholder {
+  color: #8c7a61;
+}
+
+.mjs-input-washi:focus {
+  outline: none;
+  border-color: #c2282d;
+  box-shadow:
+    inset 0 1px 3px rgba(52, 36, 14, 0.12),
+    0 0 0 2px rgba(228, 184, 83, 0.45);
+}
+
+.mjs-wood-tag {
+  background: linear-gradient(180deg, #5d4026 0%, #442d19 100%);
+  border: 1.5px solid #b98f46;
+  color: #f8eed9;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 233, 186, 0.25),
+    0 2px 6px rgba(6, 8, 14, 0.55);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 /* ============================================================================

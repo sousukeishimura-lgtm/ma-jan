@@ -2,17 +2,27 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   M_LEAGUE_RULES,
+  Meld,
   NEXT_TILE,
+  SANMA_RULES,
+  STANDARD_DAN_RULES,
   Tile,
   calcShanten,
   canRiichiAnkan,
+  createFullDeck,
   createGameState,
   getDoraIndicators,
   getKuikaeForbiddenIds,
+  getNextDoraTileId,
   getRankings,
+  getRemainingDraws,
+  getRoundLabel,
+  getSeatWind,
   getTotalPoints,
   getWaitingTiles,
+  getWallSideStacks,
   isMenzen,
+  isSanmaExcludedTileId,
   isTileDora,
   mapWallIndexToSlot,
   parseTiles,
@@ -21,7 +31,8 @@ import {
   tileToCode,
   toCounts,
 } from './rules';
-import { calcBasePoints, evaluateBestScore } from './scoring';
+import { calcBasePoints, calcPayment, evaluateBestScore } from './scoring';
+import { projectRoundResultForSeat } from '../multiplayer/projector';
 import {
   calcSafetyScore,
   computeWaitDetails,
@@ -1797,26 +1808,47 @@ test('M-League 1: No Tobi, No Oorasu Agari/Tenpai-yame, Oorasu Dealer Noten ends
   assert.equal(st.players[3].score, 40000, '1st place must sweep remaining 2,000 Riichi stick points');
   assert.equal(getTotalPoints(st), 100000);
 
-  // 1E: Tie-breaking (起家優先) and M-League Oka/Uma final points (+45.0 / +5.0 / -15.0 / -35.0)
-  const stTie = createGameState({ seed: 3002 });
-  stTie.initialDealer = 2; // Seat 2 is 起家 -> order: 2 > 3 > 0 > 1
-  stTie.players[0].score = 25000;
-  stTie.players[1].score = 25000;
-  stTie.players[2].score = 25000;
-  stTie.players[3].score = 25000;
-  const ranks = getRankings(stTie);
+  // 1E: Tie-breaking (M-League default 'split' vs Standard Dan 'kamicha')
+  const stTieKamicha = createGameState({
+    seed: 3002,
+    rules: { ...M_LEAGUE_RULES, tieBreaker: 'kamicha' },
+  });
+  stTieKamicha.initialDealer = 2; // Seat 2 is 起家 -> order: 2 > 3 > 0 > 1
+  stTieKamicha.players[0].score = 25000;
+  stTieKamicha.players[1].score = 25000;
+  stTieKamicha.players[2].score = 25000;
+  stTieKamicha.players[3].score = 25000;
+  const ranksKamicha = getRankings(stTieKamicha);
   assert.deepEqual(
-    ranks.map((r) => r.seat),
+    ranksKamicha.map((r) => r.seat),
     [2, 3, 0, 1],
-    'Equal scores must be broken strictly by proximity to initial dealer (起家優先)',
+    'Equal scores must be ordered strictly by proximity to initial dealer (起家優先)',
   );
   assert.deepEqual(
-    ranks.map((r) => r.finalPoints),
+    ranksKamicha.map((r) => r.finalPoints),
     [45.0, 5.0, -15.0, -35.0],
-    'Equal 25,000 scores must yield M-League +45.0 / +5.0 / -15.0 / -35.0',
+    'Kamicha tieBreaker with equal 25,000 scores must yield +45.0 / +5.0 / -15.0 / -35.0',
   );
-  const ptSum = Math.round(ranks.reduce((acc, r) => acc + r.finalPoints, 0) * 10) / 10;
-  assert.equal(ptSum, 0, 'Total M-League points across 4 players must sum to 0.0');
+  const ptSumKamicha = Math.round(ranksKamicha.reduce((acc, r) => acc + r.finalPoints, 0) * 10) / 10;
+  assert.equal(ptSumKamicha, 0, 'Total points across 4 players must sum to 0.0');
+
+  const stTieSplit = createGameState({ seed: 3002 }); // M_LEAGUE_RULES -> tieBreaker: 'split'
+  stTieSplit.initialDealer = 2;
+  stTieSplit.players[0].score = 25000;
+  stTieSplit.players[1].score = 25000;
+  stTieSplit.players[2].score = 25000;
+  stTieSplit.players[3].score = 25000;
+  const ranksSplit = getRankings(stTieSplit);
+  assert.deepEqual(
+    ranksSplit.map((r) => r.rank),
+    [1, 1, 1, 1],
+    'M-League split tieBreaker must assign identical rank 1 to all 4 tied players',
+  );
+  assert.deepEqual(
+    ranksSplit.map((r) => r.finalPoints),
+    [0, 0, 0, 0],
+    'M-League split tieBreaker with 4-way 25,000 tie must split Oka/Uma to [0.0, 0.0, 0.0, 0.0]',
+  );
 });
 
 test('M-League 2: Head Bump (頭ハネ) picks closest counter-clockwise Ron winner and no abortive draws / 5th kan blocked', async () => {
@@ -2027,10 +2059,11 @@ test('M-League 6: Pao (責任払い) for Daisangen and Daisuushi settles full on
   }
 
   // 6B: Daisangen Pao on Ron off third party (Seat 3 deals in, Seat 2 is Pao feeder, honba = 2)
-  const stRon = startNewRound(createGameState({ seed: 3008 }));
-  stRon.dealer = 0;
-  stRon.honba = 2; // 600 honba bonus -> paid by discarder Seat 3!
-  const w1 = stRon.players[1];
+  // M-League / Standard Dan default: paoHonbaPayer === 'pao' -> Seat 2 (Pao feeder) pays honba
+  const stRonPaoHonba = startNewRound(createGameState({ seed: 3008 }));
+  stRonPaoHonba.dealer = 0;
+  stRonPaoHonba.honba = 2;
+  const w1 = stRonPaoHonba.players[1];
   w1.melds = [
     { type: 'pon', tiles: parseTiles('555z'), calledTile: makeTile(31, 76001), from: 0 },
     { type: 'pon', tiles: parseTiles('666z'), calledTile: makeTile(32, 76002), from: 0 },
@@ -2038,18 +2071,42 @@ test('M-League 6: Pao (責任払い) for Daisangen and Daisuushi settles full on
   ];
   w1.pao.daisangen = 2;
   w1.hand = parseTiles('234m8p');
-  const engR = new GameEngine(stRon, { headless: true });
+  const engR = new GameEngine(stRonPaoHonba, { headless: true });
   const resR = engR.applyRonWins([1], 3, makeTile(16, 76999), false);
   assert.equal(resR.type, 'win');
   assert.deepEqual(
     resR.deltas,
-    [0, 32600, -16000, -16600],
-    'Daisangen Pao Ron off third party must split 16,000 / 16,000 and charge 600 honba to discarder Seat 3',
+    [0, 32600, -16600, -16000],
+    'Default paoHonbaPayer="pao" must split 16,000 / 16,000 and charge 600 honba to Pao feeder Seat 2',
   );
   if (resR.type === 'win') {
     assert.equal(resR.winners[0].paoLiability?.seat, 2);
     assert.equal(resR.winners[0].paoLiability?.isFullLiability, false);
+    assert.equal(resR.winners[0].score.payment.totalGain, 32600);
   }
+
+  // Variant: paoHonbaPayer === 'discarder' -> discarder Seat 3 pays honba
+  const stRonDiscHonba = startNewRound(
+    createGameState({ seed: 3008, rules: { ...M_LEAGUE_RULES, paoHonbaPayer: 'discarder' } }),
+  );
+  stRonDiscHonba.dealer = 0;
+  stRonDiscHonba.honba = 2;
+  const w1d = stRonDiscHonba.players[1];
+  w1d.melds = [
+    { type: 'pon', tiles: parseTiles('555z'), calledTile: makeTile(31, 76101), from: 0 },
+    { type: 'pon', tiles: parseTiles('666z'), calledTile: makeTile(32, 76102), from: 0 },
+    { type: 'pon', tiles: parseTiles('777z'), calledTile: makeTile(33, 76103), from: 2 },
+  ];
+  w1d.pao.daisangen = 2;
+  w1d.hand = parseTiles('234m8p');
+  const engRD = new GameEngine(stRonDiscHonba, { headless: true });
+  const resRD = engRD.applyRonWins([1], 3, makeTile(16, 76888), false);
+  assert.equal(resRD.type, 'win');
+  assert.deepEqual(
+    resRD.deltas,
+    [0, 32600, -16000, -16600],
+    'paoHonbaPayer="discarder" must split 16,000 / 16,000 and charge 600 honba to discarder Seat 3',
+  );
 
   // 6C: Live Engine trigger check — 3rd dragon open Pon sets pao.daisangen automatically
   const stLive = createGameState({ seed: 3009, allCpu: true });
@@ -2091,9 +2148,1014 @@ test('M-League 6: Pao (責任払い) for Daisangen and Daisuushi settles full on
   );
 });
 
+// ============================================================================
+// Official Scoring Table & Precision Rule Verification Suites
+// ============================================================================
 
+test('Scoring Table 1: Exhaustive official Riichi Mahjong scoring table cell-by-cell (child/dealer x ron/tsumo, kiriage ON/OFF, limits & yakuman)', () => {
+  // Child Ron table (kiriageMangan: false): fu -> [1han, 2han, 3han, 4han] (null = impossible cell)
+  const childRonNoKiriage: Record<number, Array<number | null>> = {
+    25: [null, 1600, 3200, 6400],
+    30: [1000, 2000, 3900, 7700],
+    40: [1300, 2600, 5200, 8000],
+    50: [1600, 3200, 6400, 8000],
+    60: [2000, 3900, 7700, 8000],
+    70: [2300, 4500, 8000, 8000],
+    80: [2600, 5200, 8000, 8000],
+    90: [2900, 5800, 8000, 8000],
+    100: [3200, 6400, 8000, 8000],
+    110: [3600, 7100, 8000, 8000],
+  };
+  const dealerRonNoKiriage: Record<number, Array<number | null>> = {
+    25: [null, 2400, 4800, 9600],
+    30: [1500, 2900, 5800, 11600],
+    40: [2000, 3900, 7700, 12000],
+    50: [2400, 4800, 9600, 12000],
+    60: [2900, 5800, 11600, 12000],
+    70: [3400, 6800, 12000, 12000],
+    80: [3900, 7700, 12000, 12000],
+    90: [4400, 8700, 12000, 12000],
+    100: [4800, 9600, 12000, 12000],
+    110: [5300, 10600, 12000, 12000],
+  };
+  const childTsumoNoKiriage: Record<number, Array<[number, number] | null>> = {
+    20: [null, [400, 700], [700, 1300], [1300, 2600]],
+    25: [null, null, [800, 1600], [1600, 3200]],
+    30: [[300, 500], [500, 1000], [1000, 2000], [2000, 3900]],
+    40: [[400, 700], [700, 1300], [1300, 2600], [2000, 4000]],
+    50: [[400, 800], [800, 1600], [1600, 3200], [2000, 4000]],
+    60: [[500, 1000], [1000, 2000], [2000, 3900], [2000, 4000]],
+    70: [[600, 1200], [1200, 2300], [2000, 4000], [2000, 4000]],
+    80: [[700, 1300], [1300, 2600], [2000, 4000], [2000, 4000]],
+    90: [[800, 1500], [1500, 2900], [2000, 4000], [2000, 4000]],
+    100: [[800, 1600], [1600, 3200], [2000, 4000], [2000, 4000]],
+    110: [[900, 1800], [1800, 3600], [2000, 4000], [2000, 4000]],
+  };
+  const dealerTsumoNoKiriage: Record<number, Array<number | null>> = {
+    20: [null, 700, 1300, 2600],
+    25: [null, null, 1600, 3200],
+    30: [500, 1000, 2000, 3900],
+    40: [700, 1300, 2600, 4000],
+    50: [800, 1600, 3200, 4000],
+    60: [1000, 2000, 3900, 4000],
+    70: [1200, 2300, 4000, 4000],
+    80: [1300, 2600, 4000, 4000],
+    90: [1500, 2900, 4000, 4000],
+    100: [1600, 3200, 4000, 4000],
+    110: [1800, 3600, 4000, 4000],
+  };
 
+  for (const [fuStr, cols] of Object.entries(childRonNoKiriage)) {
+    const fu = Number(fuStr);
+    cols.forEach((expected, idx) => {
+      if (expected === null) return;
+      const han = idx + 1;
+      const bp = calcBasePoints(han, fu, false, { kiriageMangan: false });
+      const pay = calcPayment(bp.base, false, false, 0, 0, true);
+      assert.equal(pay.fromDiscard, expected, `Child Ron ${han}han ${fu}fu (kiriage OFF)`);
+    });
+  }
+  for (const [fuStr, cols] of Object.entries(dealerRonNoKiriage)) {
+    const fu = Number(fuStr);
+    cols.forEach((expected, idx) => {
+      if (expected === null) return;
+      const han = idx + 1;
+      const bp = calcBasePoints(han, fu, false, { kiriageMangan: false });
+      const pay = calcPayment(bp.base, true, false, 0, 0, true);
+      assert.equal(pay.fromDiscard, expected, `Dealer Ron ${han}han ${fu}fu (kiriage OFF)`);
+    });
+  }
+  for (const [fuStr, cols] of Object.entries(childTsumoNoKiriage)) {
+    const fu = Number(fuStr);
+    cols.forEach((expected, idx) => {
+      if (expected === null) return;
+      const han = idx + 1;
+      const bp = calcBasePoints(han, fu, false, { kiriageMangan: false });
+      const pay = calcPayment(bp.base, false, true, 0, 0, true);
+      assert.deepEqual(
+        [pay.fromNonDealer, pay.fromDealer],
+        expected,
+        `Child Tsumo ${han}han ${fu}fu (kiriage OFF)`,
+      );
+      assert.equal(pay.rawTotal, expected[0] * 2 + expected[1]);
+    });
+  }
+  for (const [fuStr, cols] of Object.entries(dealerTsumoNoKiriage)) {
+    const fu = Number(fuStr);
+    cols.forEach((expected, idx) => {
+      if (expected === null) return;
+      const han = idx + 1;
+      const bp = calcBasePoints(han, fu, false, { kiriageMangan: false });
+      const pay = calcPayment(bp.base, true, true, 0, 0, true);
+      assert.equal(pay.fromNonDealer, expected, `Dealer Tsumo ${han}han ${fu}fu (kiriage OFF)`);
+      assert.equal(pay.rawTotal, expected * 3);
+    });
+  }
 
+  // Kiriage Mangan ON: 4han 30fu & 3han 60fu promote to Mangan (8000 / 12000 / 2000-4000 / 4000 all)
+  for (const [han, fu] of [
+    [4, 30],
+    [3, 60],
+  ] as const) {
+    const bp = calcBasePoints(han, fu, false, { kiriageMangan: true });
+    assert.equal(bp.base, 2000);
+    assert.equal(bp.label, '満貫');
+    assert.equal(calcPayment(bp.base, false, false, 0, 0, true).fromDiscard, 8000);
+    assert.equal(calcPayment(bp.base, true, false, 0, 0, true).fromDiscard, 12000);
+    const ct = calcPayment(bp.base, false, true, 0, 0, true);
+    assert.deepEqual([ct.fromNonDealer, ct.fromDealer], [2000, 4000]);
+    const dt = calcPayment(bp.base, true, true, 0, 0, true);
+    assert.equal(dt.fromNonDealer, 4000);
+  }
 
+  // Limit hands & Yakuman multipliers
+  const limits: Array<{
+    han: number;
+    isYakuman: boolean;
+    yakumanCount?: number;
+    rules?: Partial<typeof M_LEAGUE_RULES>;
+    label: string;
+    childRon: number;
+    dealerRon: number;
+    childTsumo: [number, number];
+    dealerTsumo: number;
+  }> = [
+    { han: 5, isYakuman: false, label: '満貫', childRon: 8000, dealerRon: 12000, childTsumo: [2000, 4000], dealerTsumo: 4000 },
+    { han: 6, isYakuman: false, label: '跳満', childRon: 12000, dealerRon: 18000, childTsumo: [3000, 6000], dealerTsumo: 6000 },
+    { han: 7, isYakuman: false, label: '跳満', childRon: 12000, dealerRon: 18000, childTsumo: [3000, 6000], dealerTsumo: 6000 },
+    { han: 8, isYakuman: false, label: '倍満', childRon: 16000, dealerRon: 24000, childTsumo: [4000, 8000], dealerTsumo: 8000 },
+    { han: 10, isYakuman: false, label: '倍満', childRon: 16000, dealerRon: 24000, childTsumo: [4000, 8000], dealerTsumo: 8000 },
+    { han: 11, isYakuman: false, label: '三倍満', childRon: 24000, dealerRon: 36000, childTsumo: [6000, 12000], dealerTsumo: 12000 },
+    { han: 12, isYakuman: false, label: '三倍満', childRon: 24000, dealerRon: 36000, childTsumo: [6000, 12000], dealerTsumo: 12000 },
+    { han: 13, isYakuman: false, rules: M_LEAGUE_RULES, label: '三倍満', childRon: 24000, dealerRon: 36000, childTsumo: [6000, 12000], dealerTsumo: 12000 },
+    { han: 13, isYakuman: false, rules: STANDARD_DAN_RULES, label: '数え役満', childRon: 32000, dealerRon: 48000, childTsumo: [8000, 16000], dealerTsumo: 16000 },
+    { han: 13, isYakuman: true, yakumanCount: 1, rules: STANDARD_DAN_RULES, label: '役満', childRon: 32000, dealerRon: 48000, childTsumo: [8000, 16000], dealerTsumo: 16000 },
+    { han: 26, isYakuman: true, yakumanCount: 2, rules: STANDARD_DAN_RULES, label: 'ダブル役満', childRon: 64000, dealerRon: 96000, childTsumo: [16000, 32000], dealerTsumo: 32000 },
+    { han: 39, isYakuman: true, yakumanCount: 3, rules: STANDARD_DAN_RULES, label: 'トリプル役満', childRon: 96000, dealerRon: 144000, childTsumo: [24000, 48000], dealerTsumo: 48000 },
+  ];
+  for (const row of limits) {
+    const bp = calcBasePoints(row.han, 30, row.isYakuman, row.rules, row.yakumanCount ?? 1);
+    assert.equal(bp.label, row.label);
+    assert.equal(calcPayment(bp.base, false, false, 0, 0, true).fromDiscard, row.childRon);
+    assert.equal(calcPayment(bp.base, true, false, 0, 0, true).fromDiscard, row.dealerRon);
+    const ct = calcPayment(bp.base, false, true, 0, 0, true);
+    assert.deepEqual([ct.fromNonDealer, ct.fromDealer], row.childTsumo);
+    assert.equal(calcPayment(bp.base, true, true, 0, 0, true).fromNonDealer, row.dealerTsumo);
+  }
+});
 
+test('Scoring Table 2: fuBreakdown accuracy across Pinfu tsumo, open Pinfu ron, Chiitoitsu, double wind pair (2 vs 4), triplets/waits, and kans', () => {
+  // 2A: Pinfu Tsumo -> 20fu exact
+  const pinfuHand = parseTiles('234m456p678s234s55p');
+  const pinfuTsumo = evaluateBestScore(pinfuHand, [], pinfuHand[11], {
+    isTsumo: true,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+  });
+  assert.ok(pinfuTsumo);
+  assert.equal(pinfuTsumo.fu, 20);
+  assert.equal(pinfuTsumo.fuBreakdown.rawFu, 20);
+  assert.equal(pinfuTsumo.fuBreakdown.roundedFu, 20);
+  assert.equal(
+    pinfuTsumo.fuBreakdown.items.reduce((s, it) => s + it.fu, 0),
+    pinfuTsumo.fuBreakdown.rawFu,
+  );
+
+  // 2B: Open Pinfu-shape Ron (喰い平和ロン) -> 30fu via 喰い平和ロン特例
+  const openHand = parseTiles('234m456p234s55p');
+  const openMelds: Meld[] = [
+    { type: 'chi', tiles: parseTiles('678s'), calledTile: makeTile(25, 901), from: 3 },
+  ];
+  const openRon = evaluateBestScore(openHand, openMelds, openHand[8], {
+    isTsumo: false,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+  });
+  assert.ok(openRon);
+  assert.equal(openRon.fu, 30);
+  assert.equal(openRon.fuBreakdown.roundedFu, 30);
+  assert.ok(openRon.fuBreakdown.items.some((it) => it.label === '喰い平和ロン特例' && it.fu === 10));
+  assert.equal(
+    openRon.fuBreakdown.items.reduce((s, it) => s + it.fu, 0),
+    openRon.fuBreakdown.rawFu,
+  );
+
+  // 2C: Chiitoitsu -> 25fu fixed
+  const chiiHand = parseTiles('113355m224466p88s');
+  const chiiRes = evaluateBestScore(chiiHand, [], chiiHand[13], {
+    isTsumo: false,
+    isRiichi: true,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+  });
+  assert.ok(chiiRes);
+  assert.equal(chiiRes.fu, 25);
+  assert.equal(chiiRes.fuBreakdown.rawFu, 25);
+  assert.deepEqual(chiiRes.fuBreakdown.items, [{ label: '七対子固定', fu: 25 }]);
+
+  // 2D: Double wind pair (東場東家の東雀頭): 2fu (M-League -> 30fu) vs 4fu (Standard Dan -> 32->40fu)
+  const dwH = parseTiles('999m234m678p11z');
+  const dwMelds: Meld[] = [
+    { type: 'chi', tiles: parseTiles('234s'), calledTile: makeTile(19, 911), from: 3 },
+  ];
+  const dwM = evaluateBestScore(dwH, dwMelds, dwH[8], {
+    isTsumo: false,
+    isHoutei: true,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+    rules: M_LEAGUE_RULES,
+  });
+  const dwD = evaluateBestScore(dwH, dwMelds, dwH[8], {
+    isTsumo: false,
+    isHoutei: true,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+    rules: STANDARD_DAN_RULES,
+  });
+  assert.ok(dwM && dwD);
+  assert.equal(dwM.fuBreakdown.rawFu, 30);
+  assert.equal(dwM.fu, 30);
+  assert.equal(dwD.fuBreakdown.rawFu, 32);
+  assert.equal(dwD.fu, 40);
+  assert.ok(dwM.fuBreakdown.items.some((it) => it.label === '雀頭(連風)' && it.fu === 2));
+  assert.ok(dwD.fuBreakdown.items.some((it) => it.label === '雀頭(連風)' && it.fu === 4));
+
+  // 2E: Menzen Ron (+10) + Closed terminal triplet (+8) + Kanchan (+2) = 40fu exact
+  const mkHand = parseTiles('111m234p567s678m44p');
+  const mkRes = evaluateBestScore(mkHand, [], mkHand[10], {
+    isTsumo: false,
+    isRiichi: true,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+  });
+  assert.ok(mkRes);
+  assert.equal(mkRes.fuBreakdown.rawFu, 40);
+  assert.equal(mkRes.fu, 40);
+  assert.ok(mkRes.fuBreakdown.items.some((it) => it.label === '門前ロン' && it.fu === 10));
+  assert.ok(mkRes.fuBreakdown.items.some((it) => it.label === '暗刻(么九)' && it.fu === 8));
+  assert.ok(mkRes.fuBreakdown.items.some((it) => it.label === '嵌張待ち' && it.fu === 2));
+
+  // 2F: Ankan terminal (+32) + Minkan simple (+8) + base 20 + tsumo 2 = 62 -> 70fu
+  const kanHand = parseTiles('234m567p88s');
+  const kanMelds: Meld[] = [
+    { type: 'ankan', tiles: parseTiles('1111m'), calledTile: null, from: 0 },
+    { type: 'minkan', tiles: parseTiles('5555s'), calledTile: makeTile(22, 920), from: 2 },
+  ];
+  const kanRes = evaluateBestScore(kanHand, kanMelds, kanHand[2], {
+    isTsumo: true,
+    isHaitei: true,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+  });
+  assert.ok(kanRes);
+  assert.equal(kanRes.fuBreakdown.rawFu, 62);
+  assert.equal(kanRes.fu, 70);
+  assert.ok(kanRes.fuBreakdown.items.some((it) => it.label === '暗槓(么九)' && it.fu === 32));
+  assert.ok(kanRes.fuBreakdown.items.some((it) => it.label === '明槓(中張)' && it.fu === 8));
+  assert.equal(
+    kanRes.fuBreakdown.items.reduce((s, it) => s + it.fu, 0),
+    kanRes.fuBreakdown.rawFu,
+  );
+});
+
+test('Scoring Table 3: High-point method (高点法), Chankan x Ippatsu exclusion, and strict invalid input guards', () => {
+  // 3A: Sanankou (3han 40fu = 5200) beats Pinfu + Iipeikou (3han 20fu = 2700)
+  const hSan = parseTiles('222333444m567p99s');
+  const rSan = evaluateBestScore(hSan, [], hSan[0], {
+    isTsumo: true,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+  });
+  assert.ok(rSan);
+  assert.ok(
+    rSan.yakuList.some((y) => y.name === '三暗刻'),
+    'High-point method must select 三暗刻 (40fu) over 平和+一盃口 (20fu)',
+  );
+  assert.equal(rSan.fu, 40);
+
+  // 3B: Ryanpeikou beats Chiitoitsu (223344m 556677p 88s)
+  const hRyan = parseTiles('223344m556677p88s');
+  const rRyan = evaluateBestScore(hRyan, [], hRyan[13], {
+    isTsumo: false,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+  });
+  assert.ok(rRyan);
+  assert.ok(rRyan.yakuList.some((y) => y.name === '二盃口'));
+  assert.ok(!rRyan.yakuList.some((y) => y.name === '七対子'));
+
+  // 3C: Penchan (+2fu -> 40fu = 1300) beats Ryanmen (0fu -> 30fu = 1000) when Pinfu is absent
+  const hWait = parseTiles('123345m234p567s55z');
+  const rWait = evaluateBestScore(hWait, [], hWait[2], {
+    isTsumo: false,
+    isRiichi: true,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+  });
+  assert.ok(rWait);
+  assert.equal(rWait.han, 1);
+  assert.equal(rWait.fu, 40, 'High-point method must pick penchan wait (+2fu -> 40fu = 1300) over ryanmen (30fu = 1000)');
+  assert.equal(rWait.payment.fromDiscard, 1300);
+
+  // 3D: Chankan x Ippatsu mutual exclusion
+  const hChk = parseTiles('234m456p678s234s99p');
+  const rChk = evaluateBestScore(hChk, [], hChk[2], {
+    isTsumo: false,
+    isRiichi: true,
+    ippatsu: true,
+    isChankan: true,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+  });
+  assert.ok(rChk);
+  assert.ok(rChk.yakuList.some((y) => y.name === '槍槓'));
+  assert.ok(
+    !rChk.yakuList.some((y) => y.name === '一発'),
+    'Chankan must suppress Ippatsu even if ippatsu flag is true',
+  );
+
+  // 3E: Strict invalid input guards -> null
+  const valid14 = parseTiles('234m456p678s234s99p');
+  assert.equal(
+    evaluateBestScore(valid14.slice(0, 13), [], valid14[0], { seatWindTileId: 27, roundWindTileId: 27 }),
+    null,
+    '13-tile hand must return null',
+  );
+  assert.equal(
+    evaluateBestScore([...valid14, makeTile(0, 99901)], [], valid14[0], { seatWindTileId: 27, roundWindTileId: 27 }),
+    null,
+    '15-tile hand must return null',
+  );
+  const fiveCopiesHand = parseTiles('11m234p567s88s');
+  const fiveCopiesMelds: Meld[] = [
+    { type: 'pon', tiles: parseTiles('111m'), calledTile: makeTile(0, 99902), from: 1 },
+  ];
+  assert.equal(
+    evaluateBestScore(fiveCopiesHand, fiveCopiesMelds, fiveCopiesHand[0], {
+      seatWindTileId: 27,
+      roundWindTileId: 27,
+    }),
+    null,
+    'More than 4 copies of a tile kind across hand + melds must return null',
+  );
+  assert.equal(
+    evaluateBestScore(valid14, [], makeTile(33, 99903), { seatWindTileId: 27, roundWindTileId: 27 }),
+    null,
+    'winTile missing from handTiles must return null',
+  );
+  assert.equal(
+    evaluateBestScore(valid14, [], makeTile(34, 99904), { seatWindTileId: 27, roundWindTileId: 27 }),
+    null,
+    'Out-of-range winTile.id must return null',
+  );
+});
+
+test('Scoring Table 4: Single double yakuman (4 types ON/OFF + VFX tier), Daisushi double-yakuman Pao, pending Riichi/Double Riichi, Nagashi Mangan + projector, split tie-breaker', async () => {
+  // 4A: 4 Single Double Yakuman under STANDARD_DAN_RULES vs M_LEAGUE_RULES
+  // 1. Kokushi 13-way wait
+  const kokushiHand = parseTiles('19m19p19s12345677z');
+  const kDan = evaluateBestScore(kokushiHand, [], kokushiHand[13], {
+    isTsumo: true,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+    rules: STANDARD_DAN_RULES,
+  });
+  const kM = evaluateBestScore(kokushiHand, [], kokushiHand[13], {
+    isTsumo: true,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+    rules: M_LEAGUE_RULES,
+  });
+  assert.ok(kDan && kM);
+  assert.equal(kDan.han, 26);
+  assert.equal(kDan.basePoints, 16000);
+  assert.ok(kDan.yakuList.some((y) => y.name === '国士無双十三面待ち' && y.han === 26));
+  assert.equal(resolveScoreTier(kDan).tier, 'yakuman');
+  assert.equal(kM.han, 13);
+  assert.equal(kM.basePoints, 8000);
+  assert.ok(kM.yakuList.some((y) => y.name === '国士無双' && y.han === 13));
+
+  // 2. Suuankou Tanki
+  const suaHand = parseTiles('111m333p555s777s99m');
+  const sDan = evaluateBestScore(suaHand, [], suaHand[13], {
+    isTsumo: false,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+    rules: STANDARD_DAN_RULES,
+  });
+  const sM = evaluateBestScore(suaHand, [], suaHand[13], {
+    isTsumo: false,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+    rules: M_LEAGUE_RULES,
+  });
+  assert.ok(sDan && sM);
+  assert.equal(sDan.han, 26);
+  assert.equal(sDan.basePoints, 16000);
+  assert.ok(sDan.yakuList.some((y) => y.name === '四暗刻単騎' && y.han === 26));
+  assert.equal(resolveScoreTier(sDan).tier, 'yakuman');
+  assert.equal(sM.han, 13);
+  assert.equal(sM.basePoints, 8000);
+  assert.ok(sM.yakuList.some((y) => y.name === '四暗刻' && y.han === 13));
+
+  // 3. Daisuushii
+  const dsuHand = parseTiles('444z55m');
+  const dsuMelds: Meld[] = [
+    { type: 'pon', tiles: parseTiles('111z'), calledTile: makeTile(27, 931), from: 0 },
+    { type: 'pon', tiles: parseTiles('222z'), calledTile: makeTile(28, 932), from: 0 },
+    { type: 'pon', tiles: parseTiles('333z'), calledTile: makeTile(29, 933), from: 2 },
+  ];
+  const dDan = evaluateBestScore(dsuHand, dsuMelds, dsuHand[4], {
+    isTsumo: true,
+    seatWindTileId: 28,
+    roundWindTileId: 27,
+    rules: STANDARD_DAN_RULES,
+  });
+  const dM = evaluateBestScore(dsuHand, dsuMelds, dsuHand[4], {
+    isTsumo: true,
+    seatWindTileId: 28,
+    roundWindTileId: 27,
+    rules: M_LEAGUE_RULES,
+  });
+  assert.ok(dDan && dM);
+  assert.equal(dDan.han, 26);
+  assert.equal(dDan.basePoints, 16000);
+  assert.ok(dDan.yakuList.some((y) => y.name === '大四喜' && y.han === 26));
+  assert.equal(resolveScoreTier(dDan).tier, 'yakuman');
+  assert.equal(dM.han, 13);
+  assert.equal(dM.basePoints, 8000);
+
+  // 4. Junsei Chuuren Poutou
+  const chuHand = parseTiles('11123455678999m');
+  const cDan = evaluateBestScore(chuHand, [], chuHand[6], {
+    isTsumo: true,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+    rules: STANDARD_DAN_RULES,
+  });
+  const cM = evaluateBestScore(chuHand, [], chuHand[6], {
+    isTsumo: true,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+    rules: M_LEAGUE_RULES,
+  });
+  assert.ok(cDan && cM);
+  assert.equal(cDan.han, 26);
+  assert.equal(cDan.basePoints, 16000);
+  assert.ok(cDan.yakuList.some((y) => y.name === '純正九蓮宝燈' && y.han === 26));
+  assert.equal(resolveScoreTier(cDan).tier, 'yakuman');
+  assert.equal(cM.han, 13);
+  assert.equal(cM.basePoints, 8000);
+  assert.ok(cM.yakuList.some((y) => y.name === '九蓮宝燈' && y.han === 13));
+
+  // 4B: Daisuushii Double Yakuman Pao (STANDARD_DAN_RULES: base 16000 -> 64,000 child / 96,000 dealer)
+  // Child Tsumo Pao (Seat 1 wins, Seat 2 is Pao feeder, honba = 1 -> +300)
+  const stPaoTsumo = startNewRound(createGameState({ seed: 4101, rules: STANDARD_DAN_RULES }));
+  stPaoTsumo.dealer = 0;
+  stPaoTsumo.honba = 1;
+  stPaoTsumo.players[1].melds = [
+    { type: 'pon', tiles: parseTiles('111z'), calledTile: makeTile(27, 941), from: 0 },
+    { type: 'pon', tiles: parseTiles('222z'), calledTile: makeTile(28, 942), from: 0 },
+    { type: 'pon', tiles: parseTiles('333z'), calledTile: makeTile(29, 943), from: 0 },
+    { type: 'pon', tiles: parseTiles('444z'), calledTile: makeTile(30, 944), from: 2 },
+  ];
+  stPaoTsumo.players[1].pao.daisuushi = 2;
+  stPaoTsumo.players[1].hand = parseTiles('55m');
+  stPaoTsumo.players[1].drawnTile = stPaoTsumo.players[1].hand[1];
+  const scorePaoT = evaluateBestScore(
+    stPaoTsumo.players[1].hand,
+    stPaoTsumo.players[1].melds,
+    stPaoTsumo.players[1].drawnTile,
+    {
+      isTsumo: true,
+      isDealer: false,
+      seatWindTileId: 28,
+      roundWindTileId: 27,
+      honba: 1,
+      rules: STANDARD_DAN_RULES,
+    },
+  );
+  assert.ok(scorePaoT);
+  const resPaoT = new GameEngine(stPaoTsumo, { headless: true }).applyTsumoWin(1, scorePaoT);
+  assert.equal(resPaoT.type, 'win');
+  assert.deepEqual(
+    resPaoT.deltas,
+    [0, 64300, -64300, 0],
+    'Daisuushii Double Yakuman Pao Tsumo (child) must charge full 64,000 + 300 honba to Pao feeder Seat 2',
+  );
+  if (resPaoT.type === 'win') {
+    assert.equal(resPaoT.winners[0].score.payment.totalGain, 64300);
+    assert.equal(resPaoT.winners[0].paoLiabilities?.[0].seat, 2);
+    assert.equal(resPaoT.winners[0].paoLiabilities?.[0].isFullLiability, true);
+  }
+
+  // Dealer Tsumo Pao (Seat 0 is dealer & wins, Seat 2 is Pao feeder, honba = 1 -> 96,000 + 300)
+  const stPaoDealerTsumo = startNewRound(createGameState({ seed: 4109, rules: STANDARD_DAN_RULES }));
+  stPaoDealerTsumo.dealer = 0;
+  stPaoDealerTsumo.honba = 1;
+  stPaoDealerTsumo.players[0].melds = [
+    { type: 'pon', tiles: parseTiles('111z'), calledTile: makeTile(27, 945), from: 1 },
+    { type: 'pon', tiles: parseTiles('222z'), calledTile: makeTile(28, 946), from: 1 },
+    { type: 'pon', tiles: parseTiles('333z'), calledTile: makeTile(29, 947), from: 1 },
+    { type: 'pon', tiles: parseTiles('444z'), calledTile: makeTile(30, 948), from: 2 },
+  ];
+  stPaoDealerTsumo.players[0].pao.daisuushi = 2;
+  stPaoDealerTsumo.players[0].hand = parseTiles('55m');
+  stPaoDealerTsumo.players[0].drawnTile = stPaoDealerTsumo.players[0].hand[1];
+  const scorePaoDT = evaluateBestScore(
+    stPaoDealerTsumo.players[0].hand,
+    stPaoDealerTsumo.players[0].melds,
+    stPaoDealerTsumo.players[0].drawnTile,
+    {
+      isTsumo: true,
+      isDealer: true,
+      seatWindTileId: 27,
+      roundWindTileId: 27,
+      honba: 1,
+      rules: STANDARD_DAN_RULES,
+    },
+  );
+  assert.ok(scorePaoDT);
+  const resPaoDT = new GameEngine(stPaoDealerTsumo, { headless: true }).applyTsumoWin(0, scorePaoDT);
+  assert.equal(resPaoDT.type, 'win');
+  assert.deepEqual(
+    resPaoDT.deltas,
+    [96300, 0, -96300, 0],
+    'Daisuushii Double Yakuman Pao Tsumo (dealer) must charge full 96,000 + 300 honba to Pao feeder Seat 2',
+  );
+
+  // Child Ron Pao off third party (Seat 3 deals in, Seat 2 is Pao feeder, honba = 2)
+  const stPaoRon = startNewRound(createGameState({ seed: 4102, rules: STANDARD_DAN_RULES }));
+  stPaoRon.dealer = 0;
+  stPaoRon.honba = 2;
+  stPaoRon.players[1].melds = [
+    { type: 'pon', tiles: parseTiles('111z'), calledTile: makeTile(27, 951), from: 0 },
+    { type: 'pon', tiles: parseTiles('222z'), calledTile: makeTile(28, 952), from: 0 },
+    { type: 'pon', tiles: parseTiles('333z'), calledTile: makeTile(29, 953), from: 0 },
+    { type: 'pon', tiles: parseTiles('444z'), calledTile: makeTile(30, 954), from: 2 },
+  ];
+  stPaoRon.players[1].pao.daisuushi = 2;
+  stPaoRon.players[1].hand = parseTiles('5m');
+  const resPaoR = new GameEngine(stPaoRon, { headless: true }).applyRonWins(
+    [1],
+    3,
+    makeTile(4, 959),
+    false,
+  );
+  assert.equal(resPaoR.type, 'win');
+  assert.deepEqual(
+    resPaoR.deltas,
+    [0, 64600, -32600, -32000],
+    'Daisuushii Double Yakuman Pao Ron (paoHonbaPayer="pao") must charge 32,600 to feeder Seat 2 and 32,000 to discarder Seat 3',
+  );
+  if (resPaoR.type === 'win') {
+    assert.equal(resPaoR.winners[0].score.payment.fromDiscard, 32000);
+    assert.equal(resPaoR.winners[0].score.payment.rawTotal, 64000);
+    assert.equal(resPaoR.winners[0].score.payment.totalGain, 64600);
+    // Verify projector rotates paoLiabilities relative to viewer seat 2
+    const proj = projectRoundResultForSeat(resPaoR, 2);
+    assert.ok(proj);
+    assert.equal(proj.type, 'win');
+    if (proj.type === 'win') {
+      assert.equal(proj.winners[0].paoLiability?.seat, 0, 'Feeder Seat 2 becomes relative seat 0 for viewer 2');
+      assert.equal(proj.winners[0].paoLiabilities?.[0].seat, 0);
+      assert.deepEqual(
+        proj.winners[0].score.fuBreakdown,
+        resPaoR.winners[0].score.fuBreakdown,
+      );
+    }
+  }
+
+  // 4C: Pending Riichi & Double Riichi when declaration tile is called (Pon)
+  const stRiichi = createGameState({ seed: 4103, allCpu: true });
+  let seat0Turns = 0;
+  const engRiichi = new GameEngine(stRiichi, {
+    headless: false,
+    cpuDelayMs: 0,
+    isHumanSeat: () => true,
+    onRender: (curSt, extra) => {
+      if (extra.event === 'round_start') {
+        curSt.players[0].hand = parseTiles('234m456p678s23s55p').map((t, i) => ({ ...t, uid: 96000 + i }));
+        curSt.players[1].hand = parseTiles('99m123p456p789s12z').map((t, i) => ({ ...t, uid: 96100 + i }));
+        curSt.wall[curSt.drawCursor] = makeTile(8, 96901); // Seat 0 Turn 1 draw: 9m (discarded for Riichi)
+        curSt.wall[curSt.drawCursor + 1] = makeTile(33, 96902); // Seat 2 draw
+        curSt.wall[curSt.drawCursor + 2] = makeTile(32, 96903); // Seat 3 draw
+        curSt.wall[curSt.drawCursor + 3] = makeTile(31, 96904); // Seat 0 Turn 2 draw: Haku (sideways)
+      }
+    },
+    onSelfPrompt: async (curSt, seat, legal) => {
+      if (curSt.players[0].discards.length >= 2) {
+        return { type: '__ABORT__' };
+      }
+      if (seat === 0) {
+        seat0Turns++;
+        if (seat0Turns === 1) {
+          assert.ok(legal.riichiDiscards.some((t) => t.id === 8), 'Seat 0 must be able to declare Riichi with 9m');
+          const t9m = legal.riichiDiscards.find((t) => t.id === 8)!;
+          return { type: 'riichi', tile: t9m };
+        }
+        return { type: 'discard', tile: curSt.players[0].drawnTile! };
+      }
+      if (seat === 1) {
+        const t1z = curSt.players[1].hand.find((t) => t.id === 27) || curSt.players[1].hand[0];
+        return { type: 'discard', tile: t1z };
+      }
+      if (seat === 2 || seat === 3) {
+        return { type: 'discard', tile: curSt.players[seat].drawnTile! };
+      }
+      return { type: '__ABORT__' };
+    },
+    onParallelClaimPrompt: async (_curSt, candidates) => {
+      const m = new Map();
+      for (const c of candidates) {
+        if (c.seat === 1 && c.options.ponOptions.length > 0 && seat0Turns === 1) {
+          m.set(c.seat, { type: 'pon', tiles: c.options.ponOptions[0] });
+        } else {
+          m.set(c.seat, { type: 'pass' });
+        }
+      }
+      return m;
+    },
+  });
+  await engRiichi.runRound(engRiichi.sessionId);
+  const p0 = stRiichi.players[0];
+  assert.equal(p0.isRiichi, true, 'Seat 0 must be in Riichi after declaration tile was ponned');
+  assert.equal(p0.isDoubleRiichi, true, 'Uninterrupted 1st-turn Riichi must preserve Double Riichi');
+  assert.equal(p0.ippatsu, false, 'Pon on declaration tile must cancel Ippatsu');
+  assert.equal(p0.score, 24000, 'Riichi deposit of 1,000 must be deducted exactly once');
+  assert.equal(stRiichi.riichiSticks, 1);
+  assert.equal(p0.riichiSidewaysPending, false, 'Pending sideways flag must clear after 2nd discard');
+  assert.equal(p0.riichiDoublePending, false);
+  assert.equal(p0.discards.length, 2);
+  assert.equal(p0.discards[0].calledBy, 1);
+  assert.equal(p0.discards[1].isRiichiDeclare, true, 'Next discard after called Riichi tile must be rotated sideways');
+
+  // 4D: Nagashi Mangan (STANDARD_DAN_RULES ON vs M_LEAGUE_RULES OFF, called invalidation, projector rotation)
+  const stNagashi = startNewRound(createGameState({ seed: 4104, rules: STANDARD_DAN_RULES }));
+  stNagashi.dealer = 0;
+  stNagashi.players[1].discards = [
+    { tile: makeTile(0, 97001), isRiichiDeclare: false, isTsumogiri: false, calledBy: null },
+    { tile: makeTile(8, 97002), isRiichiDeclare: false, isTsumogiri: false, calledBy: null },
+    { tile: makeTile(27, 97003), isRiichiDeclare: false, isTsumogiri: false, calledBy: null },
+    { tile: makeTile(33, 97004), isRiichiDeclare: false, isTsumogiri: false, calledBy: null },
+  ];
+  const resNagashi = new GameEngine(stNagashi, { headless: true }).applyExhaustiveDraw();
+  assert.equal(resNagashi.type, 'draw');
+  if (resNagashi.type === 'draw') {
+    assert.deepEqual(resNagashi.nagashiSeats, [1]);
+    assert.deepEqual(resNagashi.deltas, [-4000, 8000, -2000, -2000]);
+    assert.equal(getTotalPoints(stNagashi), 100000);
+    const projNagashi = projectRoundResultForSeat(resNagashi, 1);
+    assert.ok(projNagashi);
+    assert.equal(projNagashi.type, 'draw');
+    if (projNagashi.type === 'draw') {
+      assert.deepEqual(projNagashi.nagashiSeats, [0], 'nagashiSeats must rotate relative to viewer seat 1');
+    }
+  }
+
+  // Nagashi Mangan invalidated if any discard was called
+  const stNagashiCalled = startNewRound(createGameState({ seed: 4105, rules: STANDARD_DAN_RULES }));
+  stNagashiCalled.dealer = 0;
+  stNagashiCalled.players[1].discards = [
+    { tile: makeTile(0, 97101), isRiichiDeclare: false, isTsumogiri: false, calledBy: 2 },
+    { tile: makeTile(8, 97102), isRiichiDeclare: false, isTsumogiri: false, calledBy: null },
+  ];
+  const resNagashiCalled = new GameEngine(stNagashiCalled, { headless: true }).applyExhaustiveDraw();
+  assert.equal(resNagashiCalled.type, 'draw');
+  if (resNagashiCalled.type === 'draw') {
+    assert.equal(resNagashiCalled.nagashiSeats, undefined, 'Called discard must invalidate Nagashi Mangan');
+  }
+
+  // Nagashi Mangan disabled under M_LEAGUE_RULES
+  const stNagashiM = startNewRound(createGameState({ seed: 4106, rules: M_LEAGUE_RULES }));
+  stNagashiM.players[1].discards = [
+    { tile: makeTile(0, 97201), isRiichiDeclare: false, isTsumogiri: false, calledBy: null },
+    { tile: makeTile(33, 97202), isRiichiDeclare: false, isTsumogiri: false, calledBy: null },
+  ];
+  const resNagashiM = new GameEngine(stNagashiM, { headless: true }).applyExhaustiveDraw();
+  assert.equal(resNagashiM.type, 'draw');
+  if (resNagashiM.type === 'draw') {
+    assert.equal(resNagashiM.nagashiSeats, undefined, 'M-League rules must not award Nagashi Mangan');
+  }
+
+  // 4E: getRankings tieBreaker: 'split' exact 0.0 zero-sum for 2-way, 3-way, and 4-way ties
+  const stTie2 = createGameState({ seed: 4110, rules: M_LEAGUE_RULES });
+  stTie2.initialDealer = 0;
+  [35000, 35000, 20000, 10000].forEach((sc, i) => (stTie2.players[i].score = sc));
+  const rTie2 = getRankings(stTie2);
+  assert.deepEqual(rTie2.map((r) => r.rank), [1, 1, 3, 4]);
+  assert.deepEqual(rTie2.map((r) => r.finalPoints), [35.0, 35.0, -20.0, -50.0]);
+  assert.equal(Math.round(rTie2.reduce((s, r) => s + r.finalPoints, 0) * 10) / 10, 0);
+
+  const stTie3 = createGameState({ seed: 4111, rules: M_LEAGUE_RULES });
+  stTie3.initialDealer = 0;
+  [30000, 30000, 30000, 10000].forEach((sc, i) => (stTie3.players[i].score = sc));
+  const rTie3 = getRankings(stTie3);
+  assert.deepEqual(rTie3.map((r) => r.rank), [1, 1, 1, 4]);
+  assert.deepEqual(rTie3.map((r) => r.finalPoints), [16.7, 16.7, 16.6, -50.0]);
+  assert.equal(Math.round(rTie3.reduce((s, r) => s + r.finalPoints, 0) * 10) / 10, 0);
+});
+
+test('Scoring Table 5: Full multi-hanchan zero-sum invariant under both M_LEAGUE_RULES and STANDARD_DAN_RULES', async () => {
+  const configs = [
+    { label: 'M-League #1', seed: 5101, rules: M_LEAGUE_RULES },
+    { label: 'M-League #2', seed: 5102, rules: M_LEAGUE_RULES },
+    { label: 'Standard Dan #1', seed: 5201, rules: STANDARD_DAN_RULES },
+    { label: 'Standard Dan #2', seed: 5202, rules: STANDARD_DAN_RULES },
+  ];
+
+  for (const cfg of configs) {
+    const st = createGameState({ seed: cfg.seed, allCpu: true, rules: cfg.rules });
+    const eng = new GameEngine(st, { headless: true, cpuDelayMs: 0 });
+    let guard = 0;
+    while (!st.gameOver && guard < 40) {
+      guard++;
+      const res = await eng.runRound(eng.sessionId);
+      assert.ok(res, `${cfg.label} round ${guard} must return a result`);
+      assert.equal(
+        getTotalPoints(st),
+        100000,
+        `${cfg.label} round ${guard}: total points including riichi sticks must remain 100,000`,
+      );
+      eng.advanceAfterRound(res);
+      assert.equal(
+        getTotalPoints(st),
+        100000,
+        `${cfg.label} after advance ${guard}: total points must remain 100,000`,
+      );
+    }
+    assert.equal(st.gameOver, true, `${cfg.label} must complete within 40 rounds`);
+    assert.equal(st.riichiSticks, 0, `${cfg.label} remaining riichi sticks must be swept at game over`);
+    const ranks = getRankings(st);
+    const sum = Math.round(ranks.reduce((acc, r) => acc + r.finalPoints, 0) * 10) / 10 + 0;
+    assert.equal(sum, 0, `${cfg.label} finalPoints across 4 players must sum to exact 0.0`);
+  }
+});
+
+test('Sanma 1: 108-tile deck, 108-slot wall bijection, Dora 1m->9m wrap, and seat/round setup', () => {
+  const deck = createFullDeck(true, 3);
+  assert.equal(deck.length, 108, 'Sanma deck must contain exactly 108 tiles');
+  assert.equal(
+    deck.some((t) => isSanmaExcludedTileId(t.id)),
+    false,
+    'Sanma deck must exclude 2m..8m (ids 1..7)',
+  );
+  const redTiles = deck.filter((t) => t.isRed);
+  assert.equal(redTiles.length, 2, 'Sanma deck must have exactly 2 red fives (5p and 5s)');
+  assert.deepEqual(
+    redTiles.map((t) => t.id).sort((a, b) => a - b),
+    [13, 22],
+    'Sanma red fives must be 5p (13) and 5s (22)',
+  );
+
+  // Exact bijection across all 108 wall slots (14/13/14/13 stacks = 28/26/28/26 tiles)
+  assert.deepEqual(
+    [0, 1, 2, 3].map((side) => getWallSideStacks(side, 108)),
+    [14, 13, 14, 13],
+  );
+  const seen = new Set<string>();
+  for (let i = 0; i < 108; i++) {
+    const slot = mapWallIndexToSlot(0, i, 108);
+    assert.ok(slot.side >= 0 && slot.side <= 3);
+    assert.ok(slot.stackIdx >= 0 && slot.stackIdx < getWallSideStacks(slot.side, 108));
+    assert.ok(slot.tier === 0 || slot.tier === 1);
+    const key = `${slot.side}:${slot.stackIdx}:${slot.tier}`;
+    assert.equal(seen.has(key), false, `Duplicate 108-tile wall slot at index ${i}: ${key}`);
+    seen.add(key);
+  }
+  assert.equal(seen.size, 108);
+
+  // Dora wrap: 1m (0) -> 9m (8) in 3-player vs 2m (1) in 4-player
+  assert.equal(getNextDoraTileId(0, 3), 8);
+  assert.equal(getNextDoraTileId(0, 4), 1);
+  assert.equal(getNextDoraTileId(8, 3), 0);
+  const ind1m = [makeTile(0, 1)];
+  assert.equal(isTileDora(makeTile(8, 2), ind1m, 3), true, '9m is dora when 1m is indicator in Sanma');
+  assert.equal(isTileDora(makeTile(1, 3), ind1m, 3), false);
+  assert.equal(isTileDora(makeTile(8, 4), ind1m, 4), false);
+
+  // Initial Sanma round setup: 3 players, 35,000 pts each (105,000 total), 55 live draws
+  const st = startNewRound(createGameState({ seed: 6001, rules: SANMA_RULES }));
+  assert.equal(st.players.length, 3);
+  assert.equal(getTotalPoints(st), 105000);
+  assert.equal(getRemainingDraws(st), 55, 'Sanma starts with 108 - 14 dead - 39 dealt = 55 live draws');
+  assert.deepEqual(
+    [0, 1, 2].map((s) => getSeatWind(st, s)),
+    [0, 1, 2],
+    'Sanma seat winds must be 東(0), 南(1), 西(2)',
+  );
+  assert.equal(getSeatRelation(0, 0, 3), '自家');
+  assert.equal(getSeatRelation(1, 0, 3), '下家');
+  assert.equal(getSeatRelation(2, 0, 3), '上家');
+
+  // Chi must be disabled in Sanma while Pon remains legal
+  const eng = new GameEngine(st, { headless: true });
+  st.players[1].hand = parseTiles('2p3p5s5s6s7s8s9s1z1z2z2z3z');
+  const chiOpts = eng.getClaimOptionsForSeat(1, 0, makeTile(12, 99001), false); // 4p from seat 0
+  assert.equal(chiOpts.chiOptions.length, 0, 'Chi must be forbidden in Sanma');
+  const ponOpts = eng.getClaimOptionsForSeat(1, 0, makeTile(22, 99002), false); // 5s from seat 0
+  assert.ok(ponOpts.ponOptions.length > 0, 'Pon must remain legal in Sanma');
+});
+
+test('Sanma 2: Kita Dora (北抜き), Chankan on Kita, Rinshan Kaihou, and 西 dora double-count', () => {
+  // Kita extraction keeps menzen, adds 抜きドラ +1 han ONLY when another yaku exists, and double-counts with 西 indicator
+  const handWithYaku = parseTiles('1m1m9m9m9m2p3p4p5s6s7s5z5z5z'); // 役牌:白 + 抜きドラ
+  const winTile = handWithYaku[handWithYaku.length - 1];
+  const kitaTile = makeTile(30, 99100); // 北
+
+  const scoreNormal = evaluateBestScore(handWithYaku, [], winTile, {
+    isTsumo: false,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+    doraIndicators: [makeTile(19, 99101)], // 2s -> 3s (not in hand)
+    uraDoraIndicators: [],
+    kitaTiles: [kitaTile],
+    rules: SANMA_RULES,
+  });
+  assert.ok(scoreNormal, 'Valid yaku hand with Kita tile must score');
+  assert.equal(scoreNormal.yakuList.some((y) => y.name === '抜きドラ' && y.han === 1), true);
+  assert.equal(scoreNormal.han, 2, '白(1) + 抜きドラ(1) = 2 han');
+
+  // 西 (29) indicator makes 北 (30) regular Dora as well -> extracted 北 yields 抜きドラ(1) + ドラ(1)
+  const scoreDouble = evaluateBestScore(handWithYaku, [], winTile, {
+    isTsumo: false,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+    doraIndicators: [makeTile(29, 99102)], // 西 -> 北 is dora
+    uraDoraIndicators: [],
+    kitaTiles: [kitaTile],
+    rules: SANMA_RULES,
+  });
+  assert.ok(scoreDouble);
+  assert.equal(scoreDouble.yakuList.some((y) => y.name === '抜きドラ' && y.han === 1), true);
+  assert.equal(scoreDouble.yakuList.some((y) => y.name === 'ドラ' && y.han === 1), true);
+  assert.equal(scoreDouble.han, 3, '白(1) + 抜きドラ(1) + ドラ(1) = 3 han');
+
+  // Kita Dora alone cannot satisfy the 1-han yaku minimum (like regular dora)
+  const openMeld: Meld = {
+    type: 'pon',
+    tiles: [makeTile(0, 99201), makeTile(0, 99202), makeTile(0, 99203)],
+    calledTile: makeTile(0, 99201),
+    from: 1,
+  };
+  const noYakuScore = evaluateBestScore(
+    parseTiles('9m9m9m2p3p4p5s6s7s8s8s'),
+    [openMeld],
+    makeTile(25, 99204),
+    {
+      isTsumo: false,
+      seatWindTileId: 27,
+      roundWindTileId: 27,
+      doraIndicators: [makeTile(29, 99205)],
+      uraDoraIndicators: [],
+      kitaTiles: [kitaTile, makeTile(30, 99206)],
+      rules: SANMA_RULES,
+    },
+  );
+  assert.equal(noYakuScore, null, '抜きドラ alone must not allow winning without a real yaku');
+
+  // Self-action detection for Kita and Chankan Ron on Kita extraction
+  const st = startNewRound(createGameState({ seed: 6002, rules: SANMA_RULES }));
+  const eng = new GameEngine(st, { headless: true });
+  const drawnNorth = makeTile(30, 99300); // 北
+  st.players[0].hand = parseTiles('1m1m9m9m2p3p4p5s6s7s5z5z6z').concat([drawnNorth]);
+  st.players[0].drawnTile = drawnNorth;
+  const selfOpts = eng.getSelfLegalActions(0);
+  assert.equal(selfOpts.canKita, true, 'Player holding 北 in Sanma must have canKita = true');
+  assert.equal(isMenzen(st.players[0]), true);
+
+  // Seat 1 waiting on 北 (30) can declare Chankan Ron against seat 0's Kita extraction
+  st.players[1].hand = parseTiles('2p3p4p5p6p7p5s6s7s5z5z5z4z'); // waiting on 北 (4z)
+  const chankanOpts = eng.getClaimOptionsForSeat(1, 0, makeTile(30, 99300), true, false);
+  assert.equal(chankanOpts.canRon, true, 'Opponent waiting on 北 must be able to Chankan Ron a Kita extraction');
+  assert.ok(chankanOpts.ronScore?.yakuList.some((y) => y.name === '槍槓'));
+
+  // Rinshan Kaihou on replacement draw after Kita extraction
+  const rinshanScore = evaluateBestScore(handWithYaku, [], winTile, {
+    isTsumo: true,
+    isRinshan: true,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+    doraIndicators: [makeTile(19, 99301)],
+    uraDoraIndicators: [],
+    kitaTiles: [kitaTile],
+    rules: SANMA_RULES,
+  });
+  assert.ok(rinshanScore);
+  assert.equal(rinshanScore.yakuList.some((y) => y.name === '嶺上開花'), true);
+});
+
+test('Sanma 3: Tsumo-zon payments, 200pt Honba, 2000pt Noten pool, and 35k/40k Uma rankings', () => {
+  // Tsumo-zon: basePoints 2000 (Mangan)
+  // Dealer Tsumo: 4000 all × 2 = 8000 (instead of 12000 in 4p)
+  const dealerManganTsumo = calcPayment(2000, true, true, 0, 0, true, 3);
+  assert.equal(dealerManganTsumo.fromNonDealer, 4000);
+  assert.equal(dealerManganTsumo.rawTotal, 8000);
+  assert.equal(dealerManganTsumo.totalGain, 8000);
+
+  // Child Tsumo: 4000 (dealer) + 2000 (other child) = 6000 (instead of 8000 in 4p)
+  const childManganTsumo = calcPayment(2000, false, true, 0, 0, true, 3);
+  assert.equal(childManganTsumo.fromDealer, 4000);
+  assert.equal(childManganTsumo.fromNonDealer, 2000);
+  assert.equal(childManganTsumo.rawTotal, 6000);
+
+  // Honba in Sanma = 200pt per honba (100 per payer on Tsumo, 200 on Ron)
+  const dealerHonba2Tsumo = calcPayment(2000, true, true, 2, 0, true, 3);
+  assert.equal(dealerHonba2Tsumo.honbaBonus, 400);
+  assert.equal(dealerHonba2Tsumo.fromNonDealer, 4200);
+  assert.equal(dealerHonba2Tsumo.totalGain, 8400);
+
+  const childHonba2Ron = calcPayment(2000, false, false, 2, 0, true, 3);
+  assert.equal(childHonba2Ron.honbaBonus, 400);
+  assert.equal(childHonba2Ron.fromDiscard, 8400);
+  assert.equal(childHonba2Ron.totalGain, 8400);
+
+  // Exhaustive draw Noten pool = 2,000pt in Sanma
+  // Case A: 1 tenpai (+2000), 2 noten (-1000 each)
+  const stDraw1 = startNewRound(createGameState({ seed: 6010, rules: SANMA_RULES }));
+  stDraw1.players[0].hand = parseTiles('2p3p4p5p6p7p5s6s7s8s8s5z5z'); // tenpai (5z/8s)
+  stDraw1.players[1].hand = parseTiles('1m9m1p9p1s9s1z2z3z5z6z7z2p'); // noten
+  stDraw1.players[2].hand = parseTiles('1m9m1p9p1s9s1z2z3z5z6z7z3p'); // noten
+  const resDraw1 = new GameEngine(stDraw1, { headless: true }).applyExhaustiveDraw();
+  assert.equal(resDraw1.type, 'draw');
+  assert.deepEqual(resDraw1.deltas, [2000, -1000, -1000]);
+  assert.equal(getTotalPoints(stDraw1), 105000);
+
+  // Case B: 2 tenpai (+1000 each), 1 noten (-2000)
+  const stDraw2 = startNewRound(createGameState({ seed: 6011, rules: SANMA_RULES }));
+  stDraw2.players[0].hand = parseTiles('2p3p4p5p6p7p5s6s7s8s8s5z5z'); // tenpai
+  stDraw2.players[1].hand = parseTiles('2p3p4p5p6p7p5s6s7s8s8s6z6z'); // tenpai
+  stDraw2.players[2].hand = parseTiles('1m9m1p9p1s9s1z2z3z5z6z7z3p'); // noten
+  const resDraw2 = new GameEngine(stDraw2, { headless: true }).applyExhaustiveDraw();
+  assert.equal(resDraw2.type, 'draw');
+  assert.deepEqual(resDraw2.deltas, [1000, 1000, -2000]);
+  assert.equal(getTotalPoints(stDraw2), 105000);
+
+  // 3-round progression: 東1 -> 東2 -> 東3 -> 南1
+  const stProg = createGameState({ seed: 6012, rules: SANMA_RULES });
+  assert.equal(getRoundLabel(stProg), '東1局');
+  stProg.roundNumber = 2;
+  assert.equal(getRoundLabel(stProg), '東3局');
+  const engProg = new GameEngine(stProg, { headless: true });
+  engProg.advanceAfterRound({
+    type: 'draw',
+    reason: 'exhaustive',
+    tenpaiSeats: [],
+    notenSeats: [0, 1, 2],
+    waitsBySeat: {},
+    deltas: [0, 0, 0],
+    dealerKept: false,
+  });
+  assert.equal(stProg.roundWind, 1);
+  assert.equal(stProg.roundNumber, 0);
+  assert.equal(getRoundLabel(stProg), '南1局');
+
+  // 35,000 / 40,000 Oka(+15) + Uma[+20, 0, -20] zero-sum rankings
+  const stRank = createGameState({ seed: 6013, rules: SANMA_RULES });
+  stRank.initialDealer = 0;
+  [50000, 35000, 20000].forEach((sc, i) => (stRank.players[i].score = sc));
+  const ranks = getRankings(stRank);
+  // 1st: (50-40) + 15 + 20 = +45.0; 2nd: (35-40) + 0 = -5.0; 3rd: (20-40) - 20 = -40.0 -> sum = 0.0
+  assert.deepEqual(ranks.map((r) => r.finalPoints), [45.0, -5.0, -40.0]);
+  assert.equal(Math.round(ranks.reduce((s, r) => s + r.finalPoints, 0) * 10) / 10, 0);
+
+  // Split tie-breaker on 3-way tie at 35,000 -> [0, 0, 0]
+  const stTie = createGameState({
+    seed: 6014,
+    rules: { ...SANMA_RULES, tieBreaker: 'split' },
+  });
+  const tieRanks = getRankings(stTie);
+  assert.deepEqual(tieRanks.map((r) => r.rank), [1, 1, 1]);
+  assert.deepEqual(tieRanks.map((r) => r.finalPoints), [0, 0, 0]);
+});
+
+test('Sanma 4: Full headless multi-hanchan 3-player simulation preserves 105,000 zero-sum invariant', async () => {
+  for (const seed of [6101, 6102, 6103]) {
+    const st = createGameState({ seed, allCpu: true, rules: SANMA_RULES });
+    const eng = new GameEngine(st, { headless: true, cpuDelayMs: 0 });
+    let guard = 0;
+    while (!st.gameOver && guard < 40) {
+      guard++;
+      const res = await eng.runRound(eng.sessionId);
+      assert.ok(res, `Sanma seed ${seed} round ${guard} must return a result`);
+      assert.equal(
+        getTotalPoints(st),
+        105000,
+        `Sanma seed ${seed} round ${guard}: total points must remain 105,000`,
+      );
+      eng.advanceAfterRound(res);
+      assert.equal(
+        getTotalPoints(st),
+        105000,
+        `Sanma seed ${seed} after advance ${guard}: total points must remain 105,000`,
+      );
+    }
+    assert.equal(st.gameOver, true, `Sanma seed ${seed} must complete within 40 rounds`);
+    assert.equal(st.riichiSticks, 0, `Sanma seed ${seed} riichi sticks must be swept at game over`);
+    const ranks = getRankings(st);
+    assert.equal(ranks.length, 3);
+    const sum = Math.round(ranks.reduce((acc, r) => acc + r.finalPoints, 0) * 10) / 10 + 0;
+    assert.equal(sum, 0, `Sanma seed ${seed} finalPoints across 3 players must sum to exact 0.0`);
+  }
+});
 

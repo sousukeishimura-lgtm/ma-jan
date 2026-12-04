@@ -435,6 +435,8 @@ export class FrameDeltaSmoother {
  * Only changes when values visually rendered by updateCenterHubCanvas actually change.
  */
 export function computeHubStateKey(st: GameState): string {
-  const p = st.players;
-  return `${st.roundWind}|${st.roundNumber}|${st.dealer}|${st.drawCursor}|${st.drawLimit}|${st.honba}|${st.riichiSticks}|${st.turn}|${p[0]?.score ?? 0}|${p[1]?.score ?? 0}|${p[2]?.score ?? 0}|${p[3]?.score ?? 0}`;
+  const playerSig = st.players
+    .map((pl) => `${pl.score}:${pl.isRiichi ? 1 : 0}:${pl.kitaTiles.length}`)
+    .join('|');
+  return `${st.players.length}|${st.roundWind}|${st.roundNumber}|${st.dealer}|${st.drawCursor}|${st.drawLimit}|${st.honba}|${st.riichiSticks}|${st.turn}|${playerSig}`;
 }

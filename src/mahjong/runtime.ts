@@ -25,9 +25,11 @@ export class MahjongAudio {
   private noiseBuffer: AudioBuffer | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private cinematicBus: GainNode | null = null;
+  private gestureUnlocked = false;
 
-  private ensureContext(): { ctx: AudioContext; out: AudioNode } | null {
+  private ensureContext(fromGesture = false): { ctx: AudioContext; out: AudioNode } | null {
     if (this.muted || this.volume <= 0.001 || typeof window === 'undefined') return null;
+    if (!this.ctx && !this.gestureUnlocked && !fromGesture) return null;
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -120,7 +122,8 @@ export class MahjongAudio {
   }
 
   unlock(): void {
-    const res = this.ensureContext();
+    this.gestureUnlocked = true;
+    const res = this.ensureContext(true);
     if (res && res.ctx.state === 'suspended') {
       try {
         void res.ctx.resume();
@@ -968,7 +971,7 @@ export class MahjongAudio {
     return this.volume;
   }
 
-  setMuted(val: boolean): void {
+  setMuted(val: boolean, skipUnlock = false): void {
     this.muted = val;
     if (val) {
       this.stopCinematicSfx();
@@ -978,7 +981,7 @@ export class MahjongAudio {
         this.masterGain.gain.setValueAtTime(0, now);
       }
     } else {
-      if (!this.ctx || this.ctx.state === 'suspended') {
+      if (!skipUnlock && (!this.ctx || this.ctx.state === 'suspended')) {
         this.unlock();
       }
       if (this.masterGain && this.ctx) {
@@ -1010,14 +1013,24 @@ if (typeof window !== 'undefined') {
 // 6b. Local User Preferences Persistence (Volume / Mute / Tempo)
 // ============================================================================
 
+export type FourPlayerRulePreset = 'mleague' | 'standard_dan';
+
 export interface UserPrefs {
   volume: number;
   muted: boolean;
   tempo: MatchTempo;
+  rulePreset?: FourPlayerRulePreset;
+  playerCount?: 3 | 4;
 }
 
 const PREFS_STORAGE_KEY = 'mj4p_3d_prefs_v1';
-const DEFAULT_PREFS: UserPrefs = { volume: 0.78, muted: false, tempo: 'normal' };
+const DEFAULT_PREFS: UserPrefs = {
+  volume: 0.78,
+  muted: false,
+  tempo: 'normal',
+  rulePreset: 'mleague',
+  playerCount: 4,
+};
 let memoryPrefs: UserPrefs = { ...DEFAULT_PREFS };
 
 export function normalizePrefs(raw: Partial<UserPrefs> | null | undefined): UserPrefs {
@@ -1027,7 +1040,10 @@ export function normalizePrefs(raw: Partial<UserPrefs> | null | undefined): User
       : DEFAULT_PREFS.volume;
   const muted = typeof raw?.muted === 'boolean' ? raw.muted : DEFAULT_PREFS.muted;
   const tempo: MatchTempo = raw?.tempo === 'fast' ? 'fast' : 'normal';
-  return { volume: vol, muted, tempo };
+  const rulePreset: FourPlayerRulePreset =
+    raw?.rulePreset === 'standard_dan' ? 'standard_dan' : 'mleague';
+  const playerCount: 3 | 4 = raw?.playerCount === 3 ? 3 : 4;
+  return { volume: vol, muted, tempo, rulePreset, playerCount };
 }
 
 export function loadPrefs(): UserPrefs {
@@ -1058,7 +1074,7 @@ export function savePrefs(next: Partial<UserPrefs>): UserPrefs {
 }
 
 // ============================================================================
-// 7. Local Stats Persistence (localStorage)
+// 7. Local Stats Persistence (localStorage: 4p & 3p Separated)
 // ============================================================================
 
 export interface LocalStats {
@@ -1067,13 +1083,29 @@ export interface LocalStats {
   bestScore: number;
 }
 
+export interface LocalStats3p {
+  games: number;
+  ranks: [number, number, number];
+  bestScore: number;
+}
+
 const STORAGE_KEY = 'mj4p_3d_stats_v1';
+const STORAGE_KEY_3P = 'mj3p_3d_stats_v1';
 let memoryStats: LocalStats = { games: 0, ranks: [0, 0, 0, 0], bestScore: 25000 };
+let memoryStats3p: LocalStats3p = { games: 0, ranks: [0, 0, 0], bestScore: 35000 };
 
 function cloneStats(stats: LocalStats): LocalStats {
   return {
     games: stats.games,
     ranks: [stats.ranks[0], stats.ranks[1], stats.ranks[2], stats.ranks[3]],
+    bestScore: stats.bestScore,
+  };
+}
+
+function cloneStats3p(stats: LocalStats3p): LocalStats3p {
+  return {
+    games: stats.games,
+    ranks: [stats.ranks[0], stats.ranks[1], stats.ranks[2]],
     bestScore: stats.bestScore,
   };
 }
@@ -1135,7 +1167,96 @@ export function resetStats(): LocalStats {
   return cloneStats(empty);
 }
 
+export function loadStats3p(): LocalStats3p {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(STORAGE_KEY_3P);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<LocalStats3p>;
+        if (
+          parsed &&
+          typeof parsed.games === 'number' &&
+          Number.isFinite(parsed.games) &&
+          Array.isArray(parsed.ranks) &&
+          parsed.ranks.length === 3
+        ) {
+          const r0 = Number(parsed.ranks[0]);
+          const r1 = Number(parsed.ranks[1]);
+          const r2 = Number(parsed.ranks[2]);
+          memoryStats3p = {
+            games: parsed.games,
+            ranks: [
+              Number.isFinite(r0) ? r0 : 0,
+              Number.isFinite(r1) ? r1 : 0,
+              Number.isFinite(r2) ? r2 : 0,
+            ],
+            bestScore:
+              typeof parsed.bestScore === 'number' && Number.isFinite(parsed.bestScore)
+                ? parsed.bestScore
+                : 35000,
+          };
+          return cloneStats3p(memoryStats3p);
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return cloneStats3p(memoryStats3p);
+}
+
+export function saveStats3p(stats: LocalStats3p): void {
+  memoryStats3p = cloneStats3p(stats);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(STORAGE_KEY_3P, JSON.stringify(memoryStats3p));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function resetStats3p(): LocalStats3p {
+  const empty: LocalStats3p = { games: 0, ranks: [0, 0, 0], bestScore: 35000 };
+  saveStats3p(empty);
+  return cloneStats3p(empty);
+}
+
+export function loadStatsByMode(playerCount: 3 | 4): LocalStats | LocalStats3p {
+  return playerCount === 3 ? loadStats3p() : loadStats();
+}
+
+export function resetStatsByMode(playerCount: 3 | 4): LocalStats | LocalStats3p {
+  return playerCount === 3 ? resetStats3p() : resetStats();
+}
+
+export function recordGameStats3p(state: GameState, targetSeat = 0): LocalStats3p {
+  const rankings = getRankings(state);
+  const stats = loadStats3p();
+  const next: LocalStats3p = {
+    games: stats.games + 1,
+    ranks: [...stats.ranks] as [number, number, number],
+    bestScore: stats.bestScore,
+  };
+  for (let i = 0; i < rankings.length; i++) {
+    if (rankings[i].seat === targetSeat) {
+      const rankIdx = Math.max(0, Math.min(2, (rankings[i].rank || i + 1) - 1));
+      next.ranks[rankIdx] = (next.ranks[rankIdx] || 0) + 1;
+      if (rankings[i].score > next.bestScore) {
+        next.bestScore = rankings[i].score;
+      }
+      break;
+    }
+  }
+  saveStats3p(next);
+  return next;
+}
+
 export function recordGameStats(state: GameState, targetSeat = 0): LocalStats {
+  if (state.players.length === 3) {
+    recordGameStats3p(state, targetSeat);
+    return loadStats();
+  }
   const rankings = getRankings(state);
   const stats = loadStats();
   const next: LocalStats = {
@@ -1145,11 +1266,26 @@ export function recordGameStats(state: GameState, targetSeat = 0): LocalStats {
   };
   for (let i = 0; i < rankings.length; i++) {
     if (rankings[i].seat === targetSeat) {
-      next.ranks[i] = (next.ranks[i] || 0) + 1;
-      if (rankings[i].score > next.bestScore) next.bestScore = rankings[i].score;
+      const rankIdx = Math.max(0, Math.min(3, (rankings[i].rank || i + 1) - 1));
+      next.ranks[rankIdx] = (next.ranks[rankIdx] || 0) + 1;
+      if (rankings[i].score > next.bestScore) {
+        next.bestScore = rankings[i].score;
+      }
       break;
     }
   }
   saveStats(next);
   return next;
+}
+
+export function recordGameStatsForState(
+  state: GameState,
+  targetSeat = 0,
+): { playerCount: 3 | 4; stats4p: LocalStats; stats3p: LocalStats3p } {
+  if (state.players.length === 3) {
+    const stats3p = recordGameStats3p(state, targetSeat);
+    return { playerCount: 3, stats4p: loadStats(), stats3p };
+  }
+  const stats4p = recordGameStats(state, targetSeat);
+  return { playerCount: 4, stats4p, stats3p: loadStats3p() };
 }

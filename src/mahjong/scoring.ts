@@ -359,7 +359,7 @@ export function evaluateYaku(decomp: WinDecomposition, ctx: YakuContext): YakuRe
       yakuList.push({ name: '小三元', han: 2 });
     }
 
-    if (shuntsuList.length >= 3) {
+    if (shuntsuList.length >= 3 && ctx.rules?.playerCount !== 3) {
       const hasSh: Record<number, boolean> = {};
       for (let sd = 0; sd < shuntsuList.length; sd++) hasSh[shuntsuList[sd].id] = true;
       for (let num = 0; num <= 6; num++) {

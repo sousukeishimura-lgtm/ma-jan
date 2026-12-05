@@ -114,7 +114,7 @@ export const PracticeModeModal: React.FC<PracticeModeModalProps> = ({
         <button
           type="button"
           onClick={onClose}
-          className="px-3 py-1.5 text-xs font-semibold rounded bg-[#16362a] hover:bg-[#1f4b3b] border border-white/20 text-white cursor-pointer whitespace-nowrap"
+          className="px-3 py-1.5 text-xs font-semibold rounded-[4px] bg-[#141e36] hover:bg-[#1e2d4f] border border-[#d9b25a]/35 text-[#f3ecdc] cursor-pointer whitespace-nowrap transition-colors"
         >
           閉じる
         </button>
@@ -125,14 +125,14 @@ export const PracticeModeModal: React.FC<PracticeModeModalProps> = ({
             <button
               type="button"
               onClick={() => setTab('match')}
-              className="px-4 py-2 rounded text-xs font-semibold bg-[#142c22] hover:bg-[#1b3d2f] border border-[#e5b84b]/45 text-[#f7e7be] cursor-pointer whitespace-nowrap"
+              className="px-4 py-2 rounded-[4px] text-xs font-semibold bg-[#141e36] hover:bg-[#1e2d4f] border border-[#d9b25a]/45 text-[#f7e7be] cursor-pointer whitespace-nowrap transition-colors"
             >
               練習対局へ切替
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="px-5 py-2 rounded font-bold text-xs text-[#091913] bg-[#e5b84b] hover:bg-[#f2cc6c] cursor-pointer whitespace-nowrap"
+              className="px-5 py-2 rounded-[4px] mjs-btn-bevel font-bold text-xs text-[#141008] bg-gradient-to-b from-[#eed07c] to-[#cfa346] hover:from-[#f6dd96] hover:to-[#dbb052] cursor-pointer whitespace-nowrap transition-colors"
             >
               戻る
             </button>
@@ -142,7 +142,7 @@ export const PracticeModeModal: React.FC<PracticeModeModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded text-xs font-semibold bg-[#16362a] hover:bg-[#1f4b3b] border border-white/20 text-slate-100 cursor-pointer whitespace-nowrap"
+              className="px-4 py-2 rounded-[4px] text-xs font-semibold bg-[#141e36] hover:bg-[#1e2d4f] border border-[#d9b25a]/35 text-[#f3ecdc] cursor-pointer whitespace-nowrap transition-colors"
             >
               閉じる
             </button>
@@ -150,7 +150,7 @@ export const PracticeModeModal: React.FC<PracticeModeModalProps> = ({
               type="button"
               data-start-practice="true"
               onClick={() => onStartPracticeMatch(practiceMode, practiceAiLevel)}
-              className="px-6 py-2 rounded font-bold text-xs text-[#091913] bg-[#e5b84b] hover:bg-[#f2cc6c] cursor-pointer whitespace-nowrap"
+              className="px-6 py-2 rounded-[4px] mjs-btn-bevel font-bold text-xs text-[#141008] bg-gradient-to-b from-[#eed07c] to-[#cfa346] hover:from-[#f6dd96] hover:to-[#dbb052] cursor-pointer whitespace-nowrap transition-colors"
             >
               練習対局を開始
             </button>
@@ -191,6 +191,12 @@ export const PracticeModeModal: React.FC<PracticeModeModalProps> = ({
       <div className="p-5 overflow-y-auto flex-1 text-sm leading-relaxed">
         {tab === 'nanikiru' ? (
           <div className="flex flex-col gap-4">
+            <div
+              data-testid="nanikiru-4p-note"
+              className="rounded-[3px] border border-white/12 bg-[#111c18] px-3 py-1.5 text-[11px] text-[#cbbda0]"
+            >
+              ※何切る練習は四人麻雀（136牌）基準です
+            </div>
             {/* Source Toggle & Unboxed Metadata Strip */}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="inline-flex items-center gap-1 p-1 rounded-md bg-[#121a17] border border-white/10">
@@ -405,7 +411,7 @@ export const PracticeModeModal: React.FC<PracticeModeModalProps> = ({
                             tile={{ id: u.id, isRed: false, uid: 80000 + u.id }}
                             className="w-[20px] h-[28px]"
                           />
-                          <span className="text-[11px] font-mono text-slate-200 tabular-nums">
+                          <span className="text-[11px] font-score text-slate-200 tabular-nums">
                             {u.remain}
                           </span>
                         </div>

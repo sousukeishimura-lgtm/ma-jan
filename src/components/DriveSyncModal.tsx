@@ -14,7 +14,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { GameMode } from '../mahjong/rules';
-import type { LocalStats, MatchTempo } from '../mahjong/runtime';
+import type { LocalStats, LocalStats3p, MatchTempo } from '../mahjong/runtime';
 import {
   type CloudProfileInspectResult,
   type CloudSyncPayload,
@@ -162,6 +162,8 @@ export interface DriveSyncModalProps {
   needsAuth: boolean;
   isSigningIn: boolean;
   stats: LocalStats;
+  stats3p?: LocalStats3p;
+  playerCount?: 3 | 4;
   volume: number;
   muted: boolean;
   tempo: MatchTempo;
@@ -180,6 +182,8 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
   needsAuth,
   isSigningIn,
   stats,
+  stats3p,
+  playerCount = 4,
   volume,
   muted,
   tempo,
@@ -528,23 +532,29 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
     const existing = profileInspect?.file ?? null;
     const payload = buildCloudSyncPayload({
       stats,
+      stats3p,
       volume,
       muted,
       tempo,
       mode,
       aiLevel,
+      playerCount,
     });
+    const sanmaSummary = stats3p
+      ? `三麻戦績: ${stats3p.games}戦 (${stats3p.ranks.join(' / ')}) · 最高点 ${stats3p.games > 0 ? `${stats3p.bestScore.toLocaleString()}点` : '—'}`
+      : null;
     setPendingConfirm({
       title: existing
         ? 'Googleドライブの戦績・設定データを上書き保存しますか？'
         : 'Googleドライブへ戦績・設定データを新規保存しますか？',
       description: existing
-        ? `Googleドライブ上の「${SYNC_FOLDER_NAME}/${PROFILE_SYNC_FILENAME}」を、この端末の現在の戦績（${stats.games}戦）と環境設定で上書き更新します。`
-        : `Googleドライブに「${SYNC_FOLDER_NAME}/${PROFILE_SYNC_FILENAME}」を作成し、戦績（${stats.games}戦）と環境設定を保存します。`,
+        ? `Googleドライブ上の「${SYNC_FOLDER_NAME}/${PROFILE_SYNC_FILENAME}」を、この端末の現在の戦績（四麻${stats.games}戦${stats3p ? `・三麻${stats3p.games}戦` : ''}）と環境設定で上書き更新します。`
+        : `Googleドライブに「${SYNC_FOLDER_NAME}/${PROFILE_SYNC_FILENAME}」を作成し、戦績（四麻${stats.games}戦${stats3p ? `・三麻${stats3p.games}戦` : ''}）と環境設定を保存します。`,
       items: [
         `ファイル: ${SYNC_FOLDER_NAME}/${PROFILE_SYNC_FILENAME}`,
-        `戦績: ${stats.games}戦 (${stats.ranks.join(' / ')}) · 最高点 ${stats.bestScore.toLocaleString()}点`,
-        `設定: ${mode === 'tonpuu' ? '東風' : '半荘'} / CPU:${AI_LEVEL_TEXT[aiLevel] ?? '牌効率'} / テンポ:${tempo === 'fast' ? '速い' : '標準'}`,
+        `四麻戦績: ${stats.games}戦 (${stats.ranks.join(' / ')}) · 最高点 ${stats.games > 0 ? `${stats.bestScore.toLocaleString()}点` : '—'}`,
+        ...(sanmaSummary ? [sanmaSummary] : []),
+        `設定: ${playerCount === 3 ? '三麻' : '四麻'} / ${mode === 'tonpuu' ? '東風' : '半荘'} / CPU:${AI_LEVEL_TEXT[aiLevel] ?? '牌効率'} / テンポ:${tempo === 'fast' ? '速い' : '標準'}`,
       ],
       confirmLabel: existing ? 'ドライブへ上書き保存' : 'ドライブへ保存',
       execute: async () => {
@@ -558,14 +568,20 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
   const requestRestoreProfileSync = () => {
     const cloudPayload = profileInspect?.payload;
     if (!cloudPayload) return;
+    const cloud3p = cloudPayload.stats3p;
     setPendingConfirm({
       title: 'Googleドライブの戦績・設定でこの端末を上書き復元しますか？',
       description:
         'このブラウザに保存されている現在の戦績・環境設定を、Googleドライブのデータで上書きします。',
       items: [
         `復元元: ${SYNC_FOLDER_NAME}/${PROFILE_SYNC_FILENAME}（更新: ${formatDateTime(cloudPayload.updatedAt)}）`,
-        `戦績: ${cloudPayload.stats.games}戦 (${cloudPayload.stats.ranks.join(' / ')}) · 最高点 ${cloudPayload.stats.bestScore.toLocaleString()}点`,
-        `設定: ${cloudPayload.prefs.mode === 'tonpuu' ? '東風' : '半荘'} / CPU:${AI_LEVEL_TEXT[cloudPayload.prefs.aiLevel] ?? '牌効率'} / テンポ:${cloudPayload.prefs.tempo === 'fast' ? '速い' : '標準'}`,
+        `四麻戦績: ${cloudPayload.stats.games}戦 (${cloudPayload.stats.ranks.join(' / ')}) · 最高点 ${cloudPayload.stats.games > 0 ? `${cloudPayload.stats.bestScore.toLocaleString()}点` : '—'}`,
+        ...(cloud3p
+          ? [
+              `三麻戦績: ${cloud3p.games}戦 (${cloud3p.ranks.join(' / ')}) · 最高点 ${cloud3p.games > 0 ? `${cloud3p.bestScore.toLocaleString()}点` : '—'}`,
+            ]
+          : []),
+        `設定: ${cloudPayload.prefs.playerCount === 3 ? '三麻' : '四麻'} / ${cloudPayload.prefs.mode === 'tonpuu' ? '東風' : '半荘'} / CPU:${AI_LEVEL_TEXT[cloudPayload.prefs.aiLevel] ?? '牌効率'} / テンポ:${cloudPayload.prefs.tempo === 'fast' ? '速い' : '標準'}`,
       ],
       confirmLabel: 'この端末へ復元する',
       execute: async () => {
@@ -579,7 +595,12 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
     stats.games > 0
       ? ((stats.ranks[0] * 1 + stats.ranks[1] * 2 + stats.ranks[2] * 3 + stats.ranks[3] * 4) / stats.games).toFixed(2)
       : '—';
+  const local3pAvgRank =
+    stats3p && stats3p.games > 0
+      ? ((stats3p.ranks[0] * 1 + stats3p.ranks[1] * 2 + stats3p.ranks[2] * 3) / stats3p.games).toFixed(2)
+      : '—';
   const cloudStats = profileInspect?.payload?.stats ?? null;
+  const cloudStats3p = profileInspect?.payload?.stats3p ?? null;
   const cloudAvgRank =
     cloudStats && cloudStats.games > 0
       ? (
@@ -588,6 +609,15 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
             cloudStats.ranks[2] * 3 +
             cloudStats.ranks[3] * 4) /
           cloudStats.games
+        ).toFixed(2)
+      : '—';
+  const cloud3pAvgRank =
+    cloudStats3p && cloudStats3p.games > 0
+      ? (
+          (cloudStats3p.ranks[0] * 1 +
+            cloudStats3p.ranks[1] * 2 +
+            cloudStats3p.ranks[2] * 3) /
+          cloudStats3p.games
         ).toFixed(2)
       : '—';
 
@@ -603,7 +633,7 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="px-3 py-1.5 text-xs font-semibold rounded-[3px] bg-[#16362a] hover:bg-[#1f4b3b] border border-white/20 text-white cursor-pointer whitespace-nowrap"
+            className="px-3 py-1.5 text-xs font-semibold rounded-[4px] bg-[#141e36] hover:bg-[#1e2d4f] border border-[#d9b25a]/35 text-[#f3ecdc] cursor-pointer whitespace-nowrap transition-colors"
           >
             閉じる
           </button>
@@ -618,7 +648,7 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-1.5 rounded-[3px] text-xs font-bold text-[#091913] bg-[#e5b84b] hover:bg-[#f2cc6c] cursor-pointer whitespace-nowrap"
+              className="px-4 py-1.5 rounded-[4px] mjs-btn-bevel text-xs font-bold text-[#141008] bg-gradient-to-b from-[#eed07c] to-[#cfa346] hover:from-[#f6dd96] hover:to-[#dbb052] cursor-pointer whitespace-nowrap transition-colors"
             >
               閉じる
             </button>
@@ -892,7 +922,7 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
                           value={newFileContent}
                           onChange={(e) => setNewFileContent(e.target.value)}
                           placeholder="保存する内容を入力..."
-                          className="w-full px-3 py-2 rounded-[3px] bg-[#09110e] border border-white/15 focus:border-[#d9b25a] focus:outline-none text-xs font-mono text-[#f7f2e6]"
+                          className="w-full px-3 py-2 rounded-[3px] bg-[#0b1124] border border-white/15 focus:border-[#d9b25a] focus:outline-none text-xs font-score text-[#f7f2e6]"
                         />
                       </div>
                       <div className="flex justify-end gap-2">
@@ -924,7 +954,7 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
                             : `フォルダ「${SYNC_FOLDER_NAME}」はまだ作成されていません（初回アップロード時に自動作成）`
                           : 'マイドライブのファイル一覧'}
                       </span>
-                      <span className="font-mono tabular-nums">{diffItems.length}件</span>
+                      <span className="font-score tabular-nums">{diffItems.length}件</span>
                     </div>
 
                     {loading ? (
@@ -960,7 +990,7 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
                                     {badge.label}
                                   </span>
                                 </div>
-                                <div className="text-[11px] text-[#8f9992] flex flex-wrap gap-x-3 gap-y-0.5 font-mono">
+                                <div className="text-[11px] text-[#8f9992] flex flex-wrap gap-x-3 gap-y-0.5 font-score">
                                   {lf && (
                                     <span>
                                       端末: {formatBytes(lf.size)} · {formatDateTime(lf.lastModified)}
@@ -1041,7 +1071,7 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
                           閉じる
                         </button>
                       </div>
-                      <pre className="max-h-44 overflow-auto rounded bg-black/45 border border-white/10 p-2.5 text-[11px] font-mono text-[#e4dfd2] whitespace-pre-wrap break-all">
+                      <pre className="max-h-44 overflow-auto rounded bg-black/45 border border-white/10 p-2.5 text-[11px] font-score text-[#e4dfd2] whitespace-pre-wrap break-all">
                         {previewFile.content}
                       </pre>
                     </div>
@@ -1064,28 +1094,39 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
                       </div>
                       <dl className="space-y-1.5 text-xs">
                         <div className="flex justify-between">
-                          <dt className="text-[#9aa39c]">総対局数</dt>
-                          <dd className="font-mono tabular-nums text-[#f7f2e6]">{stats.games}戦</dd>
-                        </div>
-                        <div className="flex justify-between">
-                          <dt className="text-[#9aa39c]">1位 / 2位 / 3位 / 4位</dt>
-                          <dd className="font-mono tabular-nums text-[#f7f2e6]">
-                            {stats.ranks.join(' / ')}
+                          <dt className="text-[#9aa39c]">四麻（対局 / 平均順位）</dt>
+                          <dd className="font-score tabular-nums text-[#f7f2e6]">
+                            {stats.games}戦 · 平均 {localAvgRank}
                           </dd>
                         </div>
                         <div className="flex justify-between">
-                          <dt className="text-[#9aa39c]">平均順位</dt>
-                          <dd className="font-mono tabular-nums text-[#f7f2e6]">{localAvgRank}</dd>
-                        </div>
-                        <div className="flex justify-between">
-                          <dt className="text-[#9aa39c]">最高持ち点</dt>
-                          <dd className="font-mono tabular-nums text-[#f7f2e6]">
-                            {stats.bestScore.toLocaleString()}点
+                          <dt className="text-[#9aa39c]">四麻 1/2/3/4位 · 最高点</dt>
+                          <dd className="font-score tabular-nums text-[#f7f2e6]">
+                            {stats.ranks.join('/')} ·{' '}
+                            {stats.games > 0 ? `${stats.bestScore.toLocaleString()}点` : '—'}
                           </dd>
                         </div>
+                        {stats3p && (
+                          <>
+                            <div className="flex justify-between pt-1 border-t border-white/8">
+                              <dt className="text-[#9aa39c]">三麻（対局 / 平均順位）</dt>
+                              <dd className="font-score tabular-nums text-[#f7f2e6]">
+                                {stats3p.games}戦 · 平均 {local3pAvgRank}
+                              </dd>
+                            </div>
+                            <div className="flex justify-between">
+                              <dt className="text-[#9aa39c]">三麻 1/2/3位 · 最高点</dt>
+                              <dd className="font-score tabular-nums text-[#f7f2e6]">
+                                {stats3p.ranks.join('/')} ·{' '}
+                                {stats3p.games > 0 ? `${stats3p.bestScore.toLocaleString()}点` : '—'}
+                              </dd>
+                            </div>
+                          </>
+                        )}
                         <div className="flex justify-between pt-1 border-t border-white/8">
                           <dt className="text-[#9aa39c]">設定</dt>
                           <dd className="text-[#e2dac8]">
+                            {playerCount === 3 ? '三麻' : '四麻'} ·{' '}
                             {mode === 'tonpuu' ? '東風' : '半荘'} · CPU:{AI_LEVEL_TEXT[aiLevel] ?? '牌効率'} · テンポ:{tempo === 'fast' ? '速い' : '標準'}
                           </dd>
                         </div>
@@ -1108,32 +1149,41 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
                       {cloudStats && profileInspect?.payload ? (
                         <dl className="space-y-1.5 text-xs">
                           <div className="flex justify-between">
-                            <dt className="text-[#9aa39c]">総対局数</dt>
-                            <dd className="font-mono tabular-nums text-[#f7f2e6]">
-                              {cloudStats.games}戦
+                            <dt className="text-[#9aa39c]">四麻（対局 / 平均順位）</dt>
+                            <dd className="font-score tabular-nums text-[#f7f2e6]">
+                              {cloudStats.games}戦 · 平均 {cloudAvgRank}
                             </dd>
                           </div>
                           <div className="flex justify-between">
-                            <dt className="text-[#9aa39c]">1位 / 2位 / 3位 / 4位</dt>
-                            <dd className="font-mono tabular-nums text-[#f7f2e6]">
-                              {cloudStats.ranks.join(' / ')}
+                            <dt className="text-[#9aa39c]">四麻 1/2/3/4位 · 最高点</dt>
+                            <dd className="font-score tabular-nums text-[#f7f2e6]">
+                              {cloudStats.ranks.join('/')} ·{' '}
+                              {cloudStats.games > 0 ? `${cloudStats.bestScore.toLocaleString()}点` : '—'}
                             </dd>
                           </div>
-                          <div className="flex justify-between">
-                            <dt className="text-[#9aa39c]">平均順位</dt>
-                            <dd className="font-mono tabular-nums text-[#f7f2e6]">
-                              {cloudAvgRank}
-                            </dd>
-                          </div>
-                          <div className="flex justify-between">
-                            <dt className="text-[#9aa39c]">最高持ち点</dt>
-                            <dd className="font-mono tabular-nums text-[#f7f2e6]">
-                              {cloudStats.bestScore.toLocaleString()}点
-                            </dd>
-                          </div>
+                          {cloudStats3p && (
+                            <>
+                              <div className="flex justify-between pt-1 border-t border-white/8">
+                                <dt className="text-[#9aa39c]">三麻（対局 / 平均順位）</dt>
+                                <dd className="font-score tabular-nums text-[#f7f2e6]">
+                                  {cloudStats3p.games}戦 · 平均 {cloud3pAvgRank}
+                                </dd>
+                              </div>
+                              <div className="flex justify-between">
+                                <dt className="text-[#9aa39c]">三麻 1/2/3位 · 最高点</dt>
+                                <dd className="font-score tabular-nums text-[#f7f2e6]">
+                                  {cloudStats3p.ranks.join('/')} ·{' '}
+                                  {cloudStats3p.games > 0
+                                    ? `${cloudStats3p.bestScore.toLocaleString()}点`
+                                    : '—'}
+                                </dd>
+                              </div>
+                            </>
+                          )}
                           <div className="flex justify-between pt-1 border-t border-white/8">
                             <dt className="text-[#9aa39c]">設定 ({profileInspect.payload.deviceLabel})</dt>
                             <dd className="text-[#e2dac8]">
+                              {profileInspect.payload.prefs.playerCount === 3 ? '三麻' : '四麻'} ·{' '}
                               {profileInspect.payload.prefs.mode === 'tonpuu' ? '東風' : '半荘'} · CPU:
                               {AI_LEVEL_TEXT[profileInspect.payload.prefs.aiLevel] ?? '牌効率'} · テンポ:
                               {profileInspect.payload.prefs.tempo === 'fast' ? '速い' : '標準'}
@@ -1178,12 +1228,12 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
       {/* Mandatory Explicit Confirmation Dialog Before Any Mutating / Destructive Action */}
       {pendingConfirm && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-[#050814]/88"
           role="alertdialog"
           aria-modal="true"
           aria-labelledby="drive-confirm-title"
         >
-          <div className="w-full max-w-[460px] rounded-[5px] border border-[#d9b25a]/50 bg-[#0a100d] text-[#efe9dc] shadow-[0_24px_64px_rgba(0,0,0,0.9)] p-5 space-y-4">
+          <div className="w-full max-w-[460px] rounded-[6px] mjs-panel-lacquer border border-[#d9b25a]/55 text-[#f3ecdc] shadow-[0_24px_64px_rgba(0,0,0,0.9)] p-5 space-y-4">
             <div className="flex items-start gap-3">
               <ShieldAlert
                 className={`w-5 h-5 shrink-0 mt-0.5 ${
@@ -1193,7 +1243,7 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
               <div className="space-y-1.5 min-w-0">
                 <h3
                   id="drive-confirm-title"
-                  className="font-serif-jp text-base font-bold text-[#f7f2e6]"
+                  className="font-wa-title text-base font-bold text-[#f7f2e6]"
                 >
                   {pendingConfirm.title}
                 </h3>
@@ -1204,7 +1254,7 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
             </div>
 
             {pendingConfirm.items.length > 0 && (
-              <ul className="max-h-40 overflow-y-auto rounded-[3px] border border-white/10 bg-black/40 px-3 py-2 space-y-1 text-[11px] font-mono text-[#e8e1d1]">
+              <ul className="max-h-40 overflow-y-auto rounded-[3px] border border-white/10 bg-black/40 px-3 py-2 space-y-1 text-[11px] font-score text-[#e8e1d1]">
                 {pendingConfirm.items.map((line, i) => (
                   <li key={i} className="truncate">
                     {line}

@@ -8,12 +8,14 @@ import {
   STANDARD_DAN_RULES,
   Tile,
   calcShanten,
+  calcUkeire,
   canRiichiAnkan,
   createFullDeck,
   createGameState,
   getDoraIndicators,
   getKuikaeForbiddenIds,
   getNextDoraTileId,
+  getNextTileId,
   getRankings,
   getRemainingDraws,
   getRoundLabel,
@@ -24,6 +26,8 @@ import {
   isMenzen,
   isSanmaExcludedTileId,
   isTileDora,
+  isTileIdInDeck,
+  logicalRelSeatToTableSide,
   mapWallIndexToSlot,
   parseTiles,
   splitPlayerHand,
@@ -42,6 +46,7 @@ import {
   evaluateTargetYaku,
   generateRandomNanikiruProblem,
   getCuratedNanikiruProblems,
+  getVisibleCounts,
   isolationPenalty,
   recommendDiscard,
 } from './advisor';
@@ -51,9 +56,13 @@ import {
   getTempoDelayMs,
   loadPrefs,
   loadStats,
+  loadStats3p,
   normalizePrefs,
   recordGameStats,
+  recordGameStats3p,
+  recordGameStatsForState,
   resetStats,
+  resetStats3p,
   savePrefs,
   saveStats,
 } from './runtime';
@@ -777,9 +786,9 @@ test('hand tuning, hover neighbor parting, and rihai multi-slot lift arc behave 
   assert.equal(singleSlotShift.liftY, 0);
   assert.equal(singleSlotShift.liftZ, 0);
   const multiSlotShift = sampleRihaiLiftArc(0.5, 4.6, 0.92, false);
-  assert.ok(multiSlotShift.liftY > 0.15 && multiSlotShift.liftY <= 0.42);
-  assert.ok(multiSlotShift.liftZ < -0.1);
-  assert.ok(multiSlotShift.tiltX < 0);
+  assert.ok(multiSlotShift.liftY > 0.9 && multiSlotShift.liftY <= 1.2);
+  assert.ok(multiSlotShift.liftZ < -0.25);
+  assert.ok(multiSlotShift.tiltX < -0.1);
   assert.equal(sampleRihaiLiftArc(0, 4.6, 0.92, false).liftY, 0);
   assert.equal(sampleRihaiLiftArc(1, 4.6, 0.92, false).liftY, 0);
   assert.equal(sampleRihaiLiftArc(0.5, 4.6, 0.92, true).liftY, 0);
@@ -3158,4 +3167,695 @@ test('Sanma 4: Full headless multi-hanchan 3-player simulation preserves 105,000
     assert.equal(sum, 0, `Sanma seed ${seed} finalPoints across 3 players must sum to exact 0.0`);
   }
 });
+
+test('Audit Regressions: Sanma 1m/9m safety score, tied split-rank stats, and rulePreset prefs', () => {
+  // 1. In 3-player Sanma, live 1m (id=0) and 9m (id=8) must NOT receive bogus wallSafety=750
+  //    from excluded 2m..8m counts being set to 4.
+  const stSanma = createGameState({ seed: 7001, rules: SANMA_RULES });
+  startNewRound(stSanma);
+  // Make opponent seat 1 riichi with empty discards so genbutsu is false
+  stSanma.players[1].isRiichi = true;
+  stSanma.players[1].discards = [];
+  stSanma.players[2].discards = [];
+  stSanma.players[0].discards = [];
+  stSanma.players[0].hand = parseTiles('19m123456789p11s');
+  stSanma.players[0].drawnTile = null;
+  stSanma.revealedDoraCount = 1;
+  // Set dora indicator (deadWall[4]) to 2p so neither 1m nor 9m is visible there
+  stSanma.deadWall[4] = { id: 10, isRed: false, uid: 99001 };
+
+  const visLive = getVisibleCounts(stSanma, 0);
+  assert.equal(visLive[0], 1);
+  assert.equal(visLive[8], 1);
+  assert.equal(
+    calcSafetyScore(stSanma, 0, 0, visLive),
+    340,
+    'Sanma live 1m (1 visible in hand) must score 340 (honor-like), not false wallSafety=750',
+  );
+  assert.equal(
+    calcSafetyScore(stSanma, 0, 8, visLive),
+    340,
+    'Sanma live 9m (1 visible in hand) must score 340 (honor-like), not false wallSafety=750',
+  );
+  // 2 visible copies -> 520; 3 visible copies -> 800
+  stSanma.players[2].discards.push({
+    tile: { id: 0, isRed: false, uid: 99010 },
+    isRiichiDeclare: false,
+    isTsumogiri: false,
+    calledBy: null,
+  });
+  assert.equal(
+    calcSafetyScore(stSanma, 0, 0, getVisibleCounts(stSanma, 0)),
+    520,
+    'Sanma 1m with 2 visible copies must evaluate as honor-like 520 safety',
+  );
+  stSanma.players[2].discards.push({
+    tile: { id: 0, isRed: false, uid: 99011 },
+    isRiichiDeclare: false,
+    isTsumogiri: false,
+    calledBy: null,
+  });
+  assert.equal(
+    calcSafetyScore(stSanma, 0, 0, getVisibleCounts(stSanma, 0)),
+    800,
+    'Sanma 1m with 3 visible copies must evaluate as honor-like 800 safety',
+  );
+
+  // 2. recordGameStats under M-League tieBreaker="split" must credit tied 1st-place finishes to ranks[0]
+  const stTie = createGameState({ seed: 7002, rules: M_LEAGUE_RULES });
+  stTie.initialDealer = 1; // Seat 1 is kamicha (listed first in rankings), Seat 0 ties for 1st!
+  stTie.players[0].score = 35000;
+  stTie.players[1].score = 35000;
+  stTie.players[2].score = 15000;
+  stTie.players[3].score = 15000;
+  const tieRankings = getRankings(stTie);
+  assert.equal(tieRankings[0].seat, 1);
+  assert.equal(tieRankings[1].seat, 0);
+  assert.equal(tieRankings[1].rank, 1, 'Seat 0 must have tied rank === 1 under M-League split');
+
+  resetStats();
+  const recorded = recordGameStats(stTie);
+  assert.equal(recorded.games, 1);
+  assert.deepEqual(
+    recorded.ranks,
+    [1, 0, 0, 0],
+    'Tied 1st place for Seat 0 must increment ranks[0], not ranks[1]',
+  );
+
+  // 3. normalizePrefs preserves valid rulePreset and defaults invalid values to "mleague"
+  assert.equal(normalizePrefs({ rulePreset: 'standard_dan' }).rulePreset, 'standard_dan');
+  assert.equal(normalizePrefs({ rulePreset: 'mleague' }).rulePreset, 'mleague');
+  assert.equal(normalizePrefs({ rulePreset: 'invalid' as never }).rulePreset, 'mleague');
+  assert.equal(normalizePrefs({}).rulePreset, 'mleague');
+  assert.equal(normalizePrefs({ playerCount: 3 }).playerCount, 3);
+  assert.equal(normalizePrefs({ playerCount: 4 }).playerCount, 4);
+});
+
+test('Sanma 5: Helpers (isTileIdInDeck, getNextTileId, logicalRelSeatToTableSide) & Hand North as guest wind (オタ風)', () => {
+  // Deck membership & Dora wrap helpers
+  assert.equal(isTileIdInDeck(0, 3), true, '1m exists in Sanma');
+  assert.equal(isTileIdInDeck(8, 3), true, '9m exists in Sanma');
+  for (let id = 1; id <= 7; id++) {
+    assert.equal(isTileIdInDeck(id, 3), false, `2m..8m (id=${id}) excluded in Sanma`);
+    assert.equal(isTileIdInDeck(id, 4), true, `2m..8m (id=${id}) included in 4p`);
+  }
+  assert.equal(getNextTileId(0, 3), 8, '1m wraps to 9m in Sanma');
+  assert.equal(getNextTileId(0, 4), 1, '1m maps to 2m in 4p');
+  assert.equal(getNextTileId(8, 3), 0, '9m wraps to 1m in Sanma');
+
+  // Physical table side mapping: 3p maps 0->0(front), 1->1(right), 2->3(left) leaving toimen (2) empty
+  assert.deepEqual([0, 1, 2].map((r) => logicalRelSeatToTableSide(r, 3)), [0, 1, 3]);
+  assert.deepEqual([0, 1, 2, 3].map((r) => logicalRelSeatToTableSide(r, 4)), [0, 1, 2, 3]);
+
+  // Hand North (id=30) kept in hand is strictly a guest wind (オタ風): 0 han triplet, 0 fu pair, Pinfu pair valid
+  const openPon1m: Meld = {
+    type: 'pon',
+    tiles: [makeTile(0, 99401), makeTile(0, 99402), makeTile(0, 99403)],
+    calledTile: makeTile(0, 99401),
+    from: 1,
+  };
+  const handNorthTriplet = parseTiles('2p3p4p5s6s7s9m9m4z4z4z'); // 4z = 北 triplet, open hand -> 0 real yaku!
+  const noYakuNorth = evaluateBestScore(
+    handNorthTriplet,
+    [openPon1m],
+    handNorthTriplet[handNorthTriplet.length - 1],
+    {
+      isTsumo: false,
+      seatWindTileId: 27,
+      roundWindTileId: 27,
+      rules: SANMA_RULES,
+    },
+  );
+  assert.equal(noYakuNorth, null, 'North triplet in hand must be guest wind (0 han) in Sanma');
+
+  // Pinfu with North pair (44z) must be valid and 30 fu on Ron (0 fu for guest wind pair)
+  const pinfuWithNorthPair = parseTiles('2p3p4p5p6p7p2s3s4s6s7s8s4z4z');
+  const pinfuRes = evaluateBestScore(
+    pinfuWithNorthPair,
+    [],
+    pinfuWithNorthPair[11], // 8s completing 67s ryanmen
+    {
+      isTsumo: false,
+      seatWindTileId: 27,
+      roundWindTileId: 27,
+      rules: SANMA_RULES,
+    },
+  );
+  assert.ok(pinfuRes, 'Pinfu with North pair must be valid in Sanma');
+  assert.equal(pinfuRes.yakuList.some((y) => y.name === '平和'), true);
+  assert.equal(pinfuRes.fu, 30, 'Pinfu Ron with North pair must be 30 fu (0 fu pair)');
+
+  // Keeping North in hand allows 小四喜, 大四喜, 字一色, 国士無双
+  const shousuushii = parseTiles('111z222z333z44z234p');
+  const ssRes = evaluateBestScore(shousuushii, [], shousuushii[13], {
+    isTsumo: false,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+    rules: SANMA_RULES,
+  });
+  assert.ok(ssRes && ssRes.yakuList.some((y) => y.name === '小四喜'), '小四喜 with hand North pair must score');
+
+  const daisuushii = parseTiles('111z222z333z444z55z');
+  const dsRes = evaluateBestScore(daisuushii, [], daisuushii[13], {
+    isTsumo: false,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+    rules: SANMA_RULES,
+  });
+  assert.ok(dsRes && dsRes.yakuList.some((y) => y.name === '大四喜'), '大四喜 with hand North must score');
+  assert.ok(dsRes && dsRes.yakuList.some((y) => y.name === '字一色'), '字一色 with hand North must score');
+
+  const kokushi = parseTiles('19m19p19s1234567z4z');
+  const ksRes = evaluateBestScore(kokushi, [], kokushi[13], {
+    isTsumo: false,
+    seatWindTileId: 27,
+    roundWindTileId: 27,
+    rules: SANMA_RULES,
+  });
+  assert.ok(
+    ksRes && ksRes.yakuList.some((y) => y.name.startsWith('国士無双')),
+    '国士無双 with hand North must score',
+  );
+});
+
+test('Sanma 6: Kita Chankan Ron (normal + Kokushi, no Ippatsu stack), missed Kita Chankan furiten, Riichi Kita drawn-only, and autoTsumogiri guard', async () => {
+  // Part A: Chankan on Kita does NOT stack with Ippatsu, and missed Kita Chankan applies furiten
+  {
+    const st = createGameState({ seed: 6201, allCpu: true, rules: SANMA_RULES });
+    let sawChankanNoIppatsu = false;
+    let missedNonRiichiFuriten = false;
+    let missedRiichiFuriten = false;
+
+    const eng = new GameEngine(st, {
+      headless: false,
+      cpuDelayMs: 0,
+      isHumanSeat: () => true,
+      onRender: (curSt, extra) => {
+        if (extra.event === 'round_start') {
+          const drawnNorth = makeTile(30, 99501);
+          curSt.players[0].hand = parseTiles('1m1m9m9m2p3p4p5s6s7s5z5z6z');
+          curSt.wall[curSt.drawCursor] = drawnNorth;
+          // Seat 1: Non-riichi normal hand waiting on 北 (4z)
+          curSt.players[1].hand = parseTiles('2p3p4p5p6p7p5s6s7s5z5z5z4z');
+          // Seat 2: Riichi + Ippatsu hand waiting on 北 (4z)
+          curSt.players[2].hand = parseTiles('2p3p4p5p6p7p2s3s4s6z6z6z4z');
+          curSt.players[2].isRiichi = true;
+          curSt.players[2].ippatsu = true;
+        }
+      },
+      onSelfPrompt: async (curSt, seat, legal) => {
+        if (seat === 0 && legal.canKita) {
+          return { type: 'kita' };
+        }
+        if (seat === 0 && curSt.isRinshan) {
+          // Kita resolved after both seats passed -> verify furiten flags & cleared ippatsu/firstTurn
+          missedNonRiichiFuriten = curSt.players[1].isTempFuriten;
+          missedRiichiFuriten = curSt.players[2].isRiichiFuriten;
+          assert.equal(curSt.players[2].ippatsu, false, 'Kita must clear all ippatsu');
+          assert.equal(
+            curSt.players[1].firstTurnUninterrupted,
+            false,
+            'Kita must clear firstTurnUninterrupted',
+          );
+          assert.equal(curSt.anyCallOccurred, true, 'Kita must set anyCallOccurred');
+          return { type: '__ABORT__' };
+        }
+        return { type: 'discard', tile: legal.discards[0] };
+      },
+      onParallelClaimPrompt: async (_curSt, candidates, kind) => {
+        assert.equal(kind, 'kita');
+        const seat2Cand = candidates.find((c) => c.seat === 2);
+        assert.ok(seat2Cand && seat2Cand.options.canRon && seat2Cand.options.ronScore);
+        assert.equal(seat2Cand.options.ronScore.yakuList.some((y) => y.name === '槍槓'), true);
+        assert.equal(
+          seat2Cand.options.ronScore.yakuList.some((y) => y.name === '一発'),
+          false,
+          '槍槓 on Kita must NOT stack with 一発',
+        );
+        sawChankanNoIppatsu = true;
+        // Both pass to test missed Kita Chankan furiten
+        const m = new Map();
+        for (const c of candidates) m.set(c.seat, { type: 'pass' });
+        return m;
+      },
+    });
+    await eng.runRound(eng.sessionId);
+    assert.equal(sawChankanNoIppatsu, true);
+    assert.equal(missedNonRiichiFuriten, true, 'Non-riichi missed Kita Chankan must set isTempFuriten');
+    assert.equal(missedRiichiFuriten, true, 'Riichi missed Kita Chankan must set isRiichiFuriten');
+  }
+
+  // Part B: Riichi allows Kita ONLY when drawnTile is North (not closed-hand North), and autoTsumogiri/Riichi must pause for Kita
+  {
+    const st = startNewRound(createGameState({ seed: 6202, rules: SANMA_RULES }));
+    const eng = new GameEngine(st, { headless: true });
+
+    // Closed-hand North + non-North drawn tile during Riichi -> canKita MUST be false
+    const closedNorth = makeTile(30, 99510);
+    const drawn2p = makeTile(10, 99511);
+    st.players[0].isRiichi = true;
+    st.players[0].hand = [
+      ...parseTiles('2p3p4p5p6p7p5s6s7s5z5z5z'),
+      closedNorth,
+      drawn2p,
+    ];
+    st.players[0].drawnTile = drawn2p;
+    assert.equal(
+      eng.getSelfLegalActions(0).canKita,
+      false,
+      'During Riichi, closed-hand North cannot be extracted if drawnTile is not North',
+    );
+
+    // Drawn North during Riichi -> canKita MUST be true
+    const drawnNorth = makeTile(30, 99512);
+    st.players[0].hand = [
+      ...parseTiles('2p3p4p5p6p7p5s6s7s5z5z5z6z'),
+      drawnNorth,
+    ];
+    st.players[0].drawnTile = drawnNorth;
+    assert.equal(
+      eng.getSelfLegalActions(0).canKita,
+      true,
+      'During Riichi, drawn North MUST allow Kita',
+    );
+
+    // Human prompt must NOT auto-tsumogiri when canKita is true (even if Riichi + autoTsumogiri ON)
+    let promptedHuman = false;
+    const engHuman = new GameEngine(st, {
+      headless: false,
+      cpuDelayMs: 0,
+      isHumanSeat: (s) => s === 0,
+      isAutoTsumogiri: () => true,
+      onSelfPrompt: async (_curSt, _seat, legal) => {
+        promptedHuman = legal.canKita === true;
+        return { type: 'kita' };
+      },
+    });
+    const act = await engHuman.requestSelfAction(
+      engHuman.sessionId,
+      0,
+      engHuman.getSelfLegalActions(0),
+    );
+    assert.equal(promptedHuman, true, 'autoTsumogiri + Riichi must still prompt human when canKita is true');
+    assert.equal(act.type, 'kita');
+  }
+});
+
+test('Sanma 7: 4 Kans + 4 Kitas (8 Rinshan draws) succeeds without crash and preserves 14 deadWall / 5 Dora + 5 Ura-Dora slots', async () => {
+  const st = createGameState({ seed: 6205, allCpu: true, rules: { ...SANMA_RULES, abortiveDraws: false } });
+  let totalKans = 0;
+  let totalKitas = 0;
+  let initialDoraIndicatorIds: number[] = [];
+  let initialUraIndicatorIds: number[] = [];
+
+  const eng = new GameEngine(st, {
+    headless: false,
+    cpuDelayMs: 0,
+    isHumanSeat: () => true,
+    onRender: (curSt, extra) => {
+      if (extra.event === 'round_start') {
+        // Record all 5 dora indicator slots (deadWall[4..8]) & 5 ura slots (deadWall[9..13])
+        initialDoraIndicatorIds = curSt.deadWall.slice(4, 9).map((t) => t.uid);
+        initialUraIndicatorIds = curSt.deadWall.slice(9, 14).map((t) => t.uid);
+
+        // Give seat 0: 4 Norths + 2 Ankans (1m, 9m) + 1 tile = 13 tiles; draw 3p -> 4 Kitas + 2 Ankans
+        curSt.players[0].hand = [
+          makeTile(30, 99601),
+          makeTile(30, 99602),
+          makeTile(30, 99603),
+          makeTile(30, 99604),
+          makeTile(0, 99605),
+          makeTile(0, 99606),
+          makeTile(0, 99607),
+          makeTile(0, 99608),
+          makeTile(8, 99609),
+          makeTile(8, 99610),
+          makeTile(8, 99611),
+          makeTile(8, 99612),
+          makeTile(10, 99613),
+        ];
+        // Give seat 1: 2 Ankans (1p, 9p)
+        curSt.players[1].hand = [
+          makeTile(9, 99621),
+          makeTile(9, 99622),
+          makeTile(9, 99623),
+          makeTile(9, 99624),
+          makeTile(17, 99625),
+          makeTile(17, 99626),
+          makeTile(17, 99627),
+          makeTile(17, 99628),
+          makeTile(19, 99629),
+          makeTile(20, 99630),
+          makeTile(21, 99631),
+          makeTile(23, 99632),
+          makeTile(24, 99633),
+        ];
+        // Ensure replacement tiles are non-winning simple tiles so all 8 Rinshan draws execute cleanly
+        for (let i = 0; i < 4; i++) {
+          curSt.deadWall[i] = makeTile(27 + (i % 3), 99700 + i);
+        }
+        curSt.wall[curSt.drawCursor] = makeTile(11, 99710);
+        curSt.wall[curSt.drawCursor + 1] = makeTile(12, 99711);
+      }
+    },
+    onSelfPrompt: async (curSt, _seat, legal) => {
+      if (legal.canKita) {
+        totalKitas++;
+        return { type: 'kita' };
+      }
+      if (legal.ankans.length > 0) {
+        totalKans++;
+        return { type: 'ankan', tileId: legal.ankans[0] };
+      }
+      if (totalKans >= 4 && totalKitas >= 4) {
+        return { type: '__ABORT__' };
+      }
+      return { type: 'discard', tile: legal.discards[0] };
+    },
+    onParallelClaimPrompt: async (_curSt, candidates) => {
+      const m = new Map();
+      for (const c of candidates) m.set(c.seat, { type: 'pass' });
+      return m;
+    },
+  });
+
+  await eng.runRound(eng.sessionId);
+  assert.equal(totalKitas, 4, 'All 4 Kita extractions must succeed');
+  assert.equal(totalKans, 4, 'All 4 Kans must succeed alongside 4 Kitas (8 Rinshan draws total)');
+  assert.equal(st.deadWall.length, 14, 'deadWall length must remain intact at 14');
+  assert.deepEqual(
+    st.deadWall.slice(4, 9).map((t) => t.uid),
+    initialDoraIndicatorIds,
+    'All 5 Dora indicator slots must remain uncorrupted',
+  );
+  assert.deepEqual(
+    st.deadWall.slice(9, 14).map((t) => t.uid),
+    initialUraIndicatorIds,
+    'All 5 Ura-Dora indicator slots must remain uncorrupted',
+  );
+  assert.equal(getDoraIndicators(st).length, 5, '4 Kans must reveal all 5 Dora indicators');
+});
+
+test('Sanma 8: Abortive draw policy (no 四風連打, 三家立直 continues, 九種九牌 & 四槓散了 abort) & Double Ron / Pao / Nagashi Mangan', async () => {
+  // 1. 三家立直 does NOT abort in Sanma
+  {
+    const st = createGameState({ seed: 6210, allCpu: true, rules: SANMA_RULES });
+    let turnsAfterThirdRiichi = 0;
+    const eng = new GameEngine(st, {
+      headless: false,
+      cpuDelayMs: 0,
+      isHumanSeat: () => true,
+      onRender: (curSt, extra) => {
+        if (extra.event === 'round_start') {
+          for (let s = 0; s < 3; s++) {
+            curSt.players[s].hand = parseTiles('111m234p567p23s99s').map((t, i) => ({
+              ...t,
+              uid: 97000 + s * 20 + i,
+            }));
+            curSt.wall[curSt.drawCursor + s] = makeTile(27 + s, 97100 + s);
+          }
+          curSt.wall[curSt.drawCursor + 3] = makeTile(31, 97150);
+        }
+      },
+      onSelfPrompt: async (curSt, seat, legal) => {
+        const riichiCount = curSt.players.filter((p) => p.isRiichi).length;
+        if (riichiCount === 3) {
+          turnsAfterThirdRiichi++;
+          return { type: '__ABORT__' };
+        }
+        const drawn = curSt.players[seat].drawnTile!;
+        if (legal.riichiDiscards.some((t) => t.uid === drawn.uid)) {
+          return { type: 'riichi', tile: drawn };
+        }
+        return { type: 'discard', tile: drawn };
+      },
+      onParallelClaimPrompt: async (_curSt, candidates) => {
+        const m = new Map();
+        for (const c of candidates) m.set(c.seat, { type: 'pass' });
+        return m;
+      },
+    });
+    await eng.runRound(eng.sessionId);
+    assert.equal(turnsAfterThirdRiichi, 1, '三家立直 must continue play in Sanma (no abortive draw)');
+    assert.equal(st.riichiSticks, 3);
+  }
+
+  // 2. 四風連打 does NOT abort in Sanma (3 same winds in first turn continues)
+  {
+    const st = createGameState({ seed: 6211, allCpu: true, rules: SANMA_RULES });
+    let continuedToTurn4 = false;
+    const eng = new GameEngine(st, {
+      headless: false,
+      cpuDelayMs: 0,
+      isHumanSeat: () => true,
+      onRender: (curSt, extra) => {
+        if (extra.event === 'round_start') {
+          for (let s = 0; s < 3; s++) {
+            curSt.players[s].hand = parseTiles('234p567p234s678s9s').map((t, i) => ({
+              ...t,
+              uid: 97200 + s * 20 + i,
+            }));
+            curSt.wall[curSt.drawCursor + s] = makeTile(27, 97300 + s);
+          }
+          curSt.wall[curSt.drawCursor + 3] = makeTile(31, 97350);
+        }
+      },
+      onSelfPrompt: async (curSt, seat) => {
+        if (curSt.players[0].discards.length >= 1 && seat === 0) {
+          continuedToTurn4 = true;
+          return { type: '__ABORT__' };
+        }
+        return { type: 'discard', tile: curSt.players[seat].drawnTile! };
+      },
+      onParallelClaimPrompt: async (_curSt, candidates) => {
+        const m = new Map();
+        for (const c of candidates) m.set(c.seat, { type: 'pass' });
+        return m;
+      },
+    });
+    await eng.runRound(eng.sessionId);
+    assert.equal(continuedToTurn4, true, '3 identical winds in Sanma must NOT trigger 四風連打');
+  }
+
+  // 3. 九種九牌 DOES abort in Sanma
+  {
+    const st = createGameState({ seed: 6212, allCpu: true, rules: SANMA_RULES });
+    const eng = new GameEngine(st, {
+      headless: false,
+      cpuDelayMs: 0,
+      isHumanSeat: () => true,
+      onRender: (curSt, extra) => {
+        if (extra.event === 'round_start') {
+          curSt.players[0].hand = parseTiles('19m19p19s123z2345p').map((t, i) => ({
+            ...t,
+            uid: 97400 + i,
+          }));
+          curSt.wall[curSt.drawCursor] = makeTile(31, 97499); // 10th distinct yaochu
+        }
+      },
+      onSelfPrompt: async (_curSt, _seat, legal) => {
+        assert.equal(legal.canKyushu, true);
+        return { type: 'kyushu' };
+      },
+    });
+    const res = await eng.runRound(eng.sessionId);
+    assert.ok(res && res.type === 'draw' && res.reason === '九種九牌' && res.dealerKept);
+  }
+
+  // 4. Double Ron in Sanma (headBump: false) with kamicha riichi/honba priority & 105,000 conservation
+  {
+    const st = createGameState({ seed: 6213, allCpu: true, rules: SANMA_RULES });
+    const eng = new GameEngine(st, {
+      headless: false,
+      cpuDelayMs: 0,
+      isHumanSeat: () => true,
+      onRender: (curSt, extra) => {
+        if (extra.event === 'round_start') {
+          curSt.honba = 2; // 400pt honba
+          curSt.riichiSticks = 1; // 1000pt riichi stick
+          curSt.players[0].score = 34000;
+          curSt.players[1].score = 35000;
+          curSt.players[2].score = 35000;
+          const target = makeTile(25, 97599); // 8s
+          curSt.players[0].hand = parseTiles('11m99m234p567p234s');
+          curSt.wall[curSt.drawCursor] = target;
+          // Seat 1 (kamicha relative to discarder 0) & Seat 2 both wait on 8s with 白 triplet
+          curSt.players[1].hand = parseTiles('234p567p234s555z8s');
+          curSt.players[2].hand = parseTiles('234p567p234s666z8s');
+        }
+      },
+      onSelfPrompt: async (curSt, seat) => ({
+        type: 'discard',
+        tile: curSt.players[seat].drawnTile!,
+      }),
+      onParallelClaimPrompt: async (_curSt, candidates) => {
+        const m = new Map();
+        for (const c of candidates) {
+          m.set(c.seat, c.options.canRon ? { type: 'ron' } : { type: 'pass' });
+        }
+        return m;
+      },
+    });
+    const res = await eng.runRound(eng.sessionId);
+    assert.ok(res && res.type === 'win' && res.winners.length === 2, 'Sanma must support Double Ron');
+    assert.equal(res.winners[0].seat, 1, 'Kamicha (seat 1) must be listed first and get riichi+honba');
+    assert.equal(res.winners[0].score.payment.riichiBonus, 1000);
+    assert.equal(res.winners[0].score.payment.honbaBonus, 400);
+    assert.equal(res.winners[1].score.payment.riichiBonus, 0);
+    assert.equal(res.winners[1].score.payment.honbaBonus, 0);
+    assert.equal(getTotalPoints(st), 105000);
+  }
+
+  // 5. Sanma Nagashi Mangan (dealer=4000 each -> +8000, child=4000+2000 -> +6000)
+  {
+    const st = startNewRound(createGameState({ seed: 6214, rules: SANMA_RULES }));
+    st.dealer = 0;
+    st.players[1].discards = [0, 8, 9, 17, 18, 26, 27, 28].map((id, i) => ({
+      tile: makeTile(id, 97600 + i),
+      isRiichiDeclare: false,
+      isTsumogiri: false,
+      calledBy: null,
+    }));
+    const res = new GameEngine(st, { headless: true }).applyExhaustiveDraw();
+    assert.equal(res.type, 'draw');
+    assert.equal(res.reason, '流し満貫');
+    assert.deepEqual(res.deltas, [-4000, 6000, -2000], 'Child Sanma Nagashi Mangan pays 4000 from dealer + 2000 from child');
+    assert.equal(getTotalPoints(st), 105000);
+  }
+
+  // 6. Sanma Pao (責任払い): Tsumo full + 200*honba; Ron 50/50 + 200*honba on discarder
+  {
+    const st = createGameState({ seed: 6215, allCpu: true, rules: SANMA_RULES });
+    const eng = new GameEngine(st, {
+      headless: false,
+      cpuDelayMs: 0,
+      isHumanSeat: () => true,
+      onRender: (curSt, extra) => {
+        if (extra.event === 'round_start') {
+          curSt.dealer = 2; // Seat 0 is child (yakuman = 32,000)
+          curSt.honba = 1; // 200pt honba
+          curSt.players[0].melds = [
+            { type: 'pon', tiles: parseTiles('555z'), calledTile: makeTile(31, 97701), from: 1 },
+            { type: 'pon', tiles: parseTiles('666z'), calledTile: makeTile(32, 97702), from: 2 },
+            { type: 'pon', tiles: parseTiles('777z'), calledTile: makeTile(33, 97703), from: 1 },
+          ];
+          curSt.players[0].pao = { daisangen: 1, daisuushi: null };
+          curSt.players[0].hand = parseTiles('234p9s');
+          curSt.wall[curSt.drawCursor] = makeTile(26, 97710); // 9s tsumo!
+        }
+      },
+      onSelfPrompt: async (_curSt, _seat, legal) => {
+        assert.equal(legal.canTsumo, true);
+        return { type: 'tsumo' };
+      },
+    });
+    const res = await eng.runRound(eng.sessionId);
+    assert.ok(res && res.type === 'win');
+    assert.deepEqual(
+      res.deltas,
+      [24200, -24200, 0],
+      'Sanma Tsumo-zon Pao Tsumo charges pao seat full Tsumo-zon total (16,000 + 8,000) + 200*honba',
+    );
+    assert.equal(getTotalPoints(st), 105000);
+  }
+});
+
+test('Sanma 9: AI Sanma filters (no 2m-8m in ukeire/waits, 1m/9m isolation, Kita visible counts, yakuman Kita protection) & Split 4p/3p stats', () => {
+  // 1. AI ukeire & waits exclude 2m-8m in Sanma
+  const handWith1m9m = parseTiles('1m9m234p567p234s88s');
+  const waits = getWaitingTiles(handWith1m9m, [], true);
+  assert.ok(waits.every((id) => isTileIdInDeck(id, 3)), 'Sanma waits must never contain 2m..8m');
+  const ukeire = calcUkeire(toCounts(handWith1m9m), 0, new Int8Array(34), true);
+  assert.ok(ukeire.tiles.every((entry) => isTileIdInDeck(entry.id, 3)), 'Sanma ukeire must never contain 2m..8m');
+
+  // 2. 1m and 9m have honor-like isolation penalty in Sanma
+  const emptyCounts = new Int8Array(34);
+  assert.ok(
+    isolationPenalty(0, emptyCounts, true) >= 48 && isolationPenalty(8, emptyCounts, true) >= 48,
+    '1m and 9m must have elevated honor-like isolation penalty in Sanma',
+  );
+
+  // 3. getVisibleCounts includes extracted Kita tiles across all seats
+  const st = startNewRound(createGameState({ seed: 6220, rules: SANMA_RULES }));
+  st.players[0].hand = parseTiles('1m9m234p567p234s88s');
+  st.players[0].drawnTile = null;
+  st.players[1].kitaTiles = [makeTile(30, 97801), makeTile(30, 97802)];
+  st.players[2].kitaTiles = [makeTile(30, 97803)];
+  st.deadWall[4] = makeTile(10, 97804); // non-North dora indicator
+  const vis = getVisibleCounts(st, 0);
+  assert.equal(vis[30], 3, 'getVisibleCounts must include all seats extracted Kita tiles');
+
+  // 4. AI skips Kita when pursuing Daisuushii / Tsuuiisou
+  const stYakuman = startNewRound(createGameState({ seed: 6221, rules: SANMA_RULES }));
+  stYakuman.players[0].hand = parseTiles('111z222z333z444z5z').concat([makeTile(32, 97810)]);
+  stYakuman.players[0].drawnTile = stYakuman.players[0].hand[13];
+  const engYak = new GameEngine(stYakuman, { headless: true });
+  const legalYak = engYak.getSelfLegalActions(0);
+  assert.equal(legalYak.canKita, true);
+  const aiDecision = decideSelfAction(stYakuman, 0, legalYak);
+  assert.notEqual(aiDecision.type, 'kita', 'AI must NOT extract North when holding 大四喜/字一色 hand');
+
+  // 5. Split 4p/3p local stats: zero cross-contamination
+  resetStats();
+  resetStats3p();
+  const st4 = createGameState({ seed: 6230, rules: M_LEAGUE_RULES });
+  st4.players[0].score = 41000;
+  st4.players[1].score = 25000;
+  st4.players[2].score = 20000;
+  st4.players[3].score = 14000;
+  const st3 = createGameState({ seed: 6231, rules: SANMA_RULES });
+  st3.players[0].score = 52000;
+  st3.players[1].score = 33000;
+  st3.players[2].score = 20000;
+
+  const after4 = recordGameStatsForState(st4);
+  assert.equal(after4.playerCount, 4);
+  assert.equal(after4.stats4p.games, 1);
+  assert.equal(after4.stats3p.games, 0, '4p match must NOT increment 3p stats');
+
+  const after3 = recordGameStatsForState(st3);
+  assert.equal(after3.playerCount, 3);
+  assert.equal(after3.stats4p.games, 1, '3p match must NOT increment 4p stats');
+  assert.equal(after3.stats3p.games, 1);
+  assert.deepEqual(after3.stats3p.ranks, [1, 0, 0]);
+  assert.equal(after3.stats3p.bestScore, 52000);
+
+  // Resetting 3p must not wipe 4p
+  const cleared3 = resetStats3p();
+  assert.equal(cleared3.games, 0);
+  assert.equal(cleared3.bestScore, 35000);
+  assert.equal(loadStats().games, 1, 'Resetting 3p stats must preserve 4p stats');
+
+  // recordGameStats3p direct check
+  const direct3 = recordGameStats3p(st3, 2); // seat 2 finished 3rd
+  assert.equal(direct3.games, 1);
+  assert.deepEqual(direct3.ranks, [0, 0, 1]);
+  assert.equal(loadStats3p().games, 1);
+  resetStats();
+  resetStats3p();
+});
+
+test('Sanma 10: 10 seeded headless Sanma Hanchan games complete cleanly with exact 105,000pt conservation', async () => {
+  for (let s = 6301; s <= 6310; s++) {
+    const st = createGameState({ seed: s, allCpu: true, rules: SANMA_RULES });
+    const eng = new GameEngine(st, { headless: true, cpuDelayMs: 0 });
+    let guard = 0;
+    while (!st.gameOver && guard < 45) {
+      guard++;
+      const res = await eng.runRound(eng.sessionId);
+      assert.ok(res, `Sanma seed ${s} round ${guard} returned null`);
+      assert.equal(getTotalPoints(st), 105000, `Sanma seed ${s} round ${guard} score conservation failed`);
+      eng.advanceAfterRound(res);
+      assert.equal(getTotalPoints(st), 105000, `Sanma seed ${s} post-advance ${guard} score conservation failed`);
+    }
+    assert.equal(st.gameOver, true, `Sanma seed ${s} did not reach gameOver within 45 rounds`);
+    assert.equal(st.roundWind <= 1, true, `Sanma seed ${s} must not enter West round (西入なし)`);
+    assert.equal(st.riichiSticks, 0);
+    const ranks = getRankings(st);
+    assert.equal(ranks.length, 3);
+    assert.equal(Math.round(ranks.reduce((a, r) => a + r.finalPoints, 0) * 10) / 10 + 0, 0);
+  }
+});
+
+
 

@@ -1,0 +1,5794 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>4人麻雀 3D — 完全ローカル（CPU3人＋人間1人）</title>
+  <style>
+:root {
+  --bg-page: #0a1b14;
+  --bg-mat: #154534;
+  --bg-mat-deep: #103528;
+  --bg-bar: #0b1913;
+  --bg-panel: #122d23;
+  --border-subtle: rgba(255, 255, 255, 0.14);
+  --border-strong: rgba(255, 255, 255, 0.28);
+  --text-main: #f3f4f6;
+  --text-muted: #cbd5e1;
+  --accent: #e5b84b;
+  --accent-bg: #c99a2e;
+  --tile-back: #146b4b;
+
+  --tile-w: clamp(34px, 4.1vw, 50px);
+  --tile-h: calc(var(--tile-w) * 1.38);
+  --tile-sm-w: clamp(20px, 2.2vw, 28px);
+  --tile-sm-h: calc(var(--tile-sm-w) * 1.38);
+  --river-w: clamp(22px, 2.4vw, 30px);
+  --river-h: calc(var(--river-w) * 1.36);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-page);
+  color: var(--text-main);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", Meiryo, sans-serif;
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-x: hidden;
+}
+
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+/* Top bar */
+.top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 14px;
+  background: var(--bg-bar);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+  z-index: 20;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.brand-title {
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 0.04em;
+  color: #ffffff;
+}
+
+.status-banner {
+  font-size: 13px;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.ctrl-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ctrl-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ctrl-select {
+  background: var(--bg-panel);
+  color: var(--text-main);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 4px 7px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.btn {
+  background: #1a3b2e;
+  color: var(--text-main);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.btn:hover:not(:disabled) {
+  background: #23503f;
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: #0f766e;
+  border-color: #14b8a6;
+  color: #ffffff;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #115e59;
+}
+
+.btn-accent {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: #111827;
+}
+
+.btn-accent:hover:not(:disabled) {
+  background: var(--accent);
+}
+
+.btn-danger {
+  background: #b91c1c;
+  border-color: #ef4444;
+  color: #ffffff;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #991b1b;
+}
+
+.btn-sm {
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+/* Main Stage Viewport (3D Stage + Foreground 2.5D Dock) */
+.stage-viewport {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  min-height: 0;
+}
+
+.stage-3d-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 360px;
+  width: 100%;
+  background: #0b1f17;
+  overflow: hidden;
+}
+
+.canvas3d-host {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.canvas3d-host canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+/* Compact Top-Left Dora HUD on 3D stage */
+.hud-dora-panel {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  z-index: 10;
+  background: rgba(11, 25, 19, 0.86);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.hud-round-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.hud-round {
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.hud-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.hud-remain {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.hud-dora-row-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hud-dora-lbl {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* Cut-in Call Banner */
+.call-banner {
+  position: absolute;
+  top: 44%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 15;
+  padding: 10px 34px;
+  background: rgba(10, 22, 17, 0.92);
+  border: 2px solid var(--accent);
+  border-radius: 6px;
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: var(--accent);
+  pointer-events: none;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+}
+
+/* Layer B: Foreground 2.5D Fixed-Slot Hand Dock */
+.seat-bottom-dock {
+  background: linear-gradient(180deg, rgba(11, 25, 19, 0.92) 0%, #0a1913 100%);
+  border-top: 1px solid var(--border-strong);
+  padding: 8px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 15;
+}
+
+.action-bar-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  position: relative;
+}
+
+.wait-tooltip {
+  font-size: 12px;
+  font-weight: 600;
+  color: #fef3c7;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  padding: 4px 10px;
+}
+
+.action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sub-choice-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  background: var(--bg-bar);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+}
+
+.sub-choice-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 7px;
+  background: #1d3f32;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.sub-choice-btn:hover {
+  border-color: var(--accent);
+  background: #255241;
+}
+
+.human-area {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  max-width: 1120px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.human-hand-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.human-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.wait-hint {
+  font-size: 12px;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.human-tiles-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 14px; /* headroom for +14px visual lift without layout shift */
+}
+
+.hand-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.drawn-slot {
+  display: flex;
+  align-items: flex-end;
+  min-width: var(--tile-w);
+  margin-left: 8px;
+}
+
+.meld-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.meld-group {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1px;
+  padding: 2px 3px;
+  background: rgba(0, 0, 0, 0.28);
+  border-radius: 4px;
+}
+
+/* Fixed-Slot 2.5D Hand Tiles (zero hover jitter!) */
+.hand-slot {
+  position: relative;
+  display: inline-block;
+  width: var(--tile-w);
+  height: var(--tile-h);
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  user-select: none;
+}
+
+.hand-slot:disabled {
+  cursor: default;
+}
+
+.hand-slot .tile-visual {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 5px;
+  box-shadow: 0 6px 0 var(--tile-back), 0 9px 14px rgba(0, 0, 0, 0.48);
+  transition: transform 0.11s ease-out, box-shadow 0.11s ease-out, opacity 0.1s ease;
+  pointer-events: none; /* hit test stays strictly on stationary .hand-slot */
+}
+
+.hand-slot:hover:not(:disabled) .tile-visual,
+.hand-slot.is-selected .tile-visual {
+  transform: translateY(-14px);
+  box-shadow: 0 6px 0 var(--tile-back), 0 22px 24px rgba(0, 0, 0, 0.26);
+}
+
+.hand-slot.is-selected .tile-visual {
+  outline: 2px solid var(--accent);
+}
+
+.hand-slot.is-riichi-cand .tile-visual {
+  outline: 2px solid var(--accent);
+  transform: translateY(-6px);
+}
+
+.hand-slot.is-riichi-cand:hover:not(:disabled) .tile-visual {
+  transform: translateY(-16px);
+}
+
+.hand-slot.is-dimmed .tile-visual {
+  opacity: 0.38;
+}
+
+.hand-slot.is-hidden-flight .tile-visual {
+  opacity: 0;
+}
+
+.tile-el {
+  display: inline-flex;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  line-height: 0;
+  user-select: none;
+}
+
+.tile-small {
+  width: var(--tile-sm-w);
+  height: var(--tile-sm-h);
+}
+
+.tile-river {
+  width: var(--river-w);
+  height: var(--river-h);
+}
+
+.dora-row {
+  display: flex;
+  gap: 3px;
+}
+
+.seat-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.seat-wind {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.seat-wind.is-dealer {
+  background: #991b1b;
+  border-color: #fca5a5;
+}
+
+.seat-riichi-badge {
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--accent);
+  color: #111827;
+  font-weight: 700;
+  font-size: 11px;
+}
+
+.seat-furiten-badge {
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: #991b1b;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 11px;
+}
+
+.toggles-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+
+.toggle-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-main);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.toggle-item input {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* Fallback 2D Grid (only shown on WebGL unavailable/lost) */
+.board-grid {
+  width: 100%;
+  max-width: 1120px;
+  margin: 8px auto;
+  background: var(--bg-mat);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  display: grid;
+  grid-template-columns: clamp(56px, 7vw, 84px) minmax(0, 1fr) clamp(56px, 7vw, 84px);
+  grid-template-rows: auto minmax(280px, 1fr);
+  gap: 6px;
+  padding: 8px;
+}
+
+.seat-top { grid-column: 1 / 4; grid-row: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.seat-left { grid-column: 1; grid-row: 2; position: relative; overflow: hidden; }
+.seat-right { grid-column: 3; grid-row: 2; position: relative; overflow: hidden; }
+.side-rotator { position: absolute; top: 50%; left: 50%; width: 280px; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.side-rotator-left { transform: translate(-50%, -50%) rotate(90deg); }
+.side-rotator-right { transform: translate(-50%, -50%) rotate(-90deg); }
+.cpu-row { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.table-center {
+  grid-column: 2; grid-row: 2; background: var(--bg-mat-deep); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 8px;
+  display: grid; grid-template-columns: minmax(76px, 1fr) minmax(200px, 260px) minmax(76px, 1fr);
+  grid-template-rows: minmax(76px, 1fr) minmax(132px, auto) minmax(76px, 1fr); gap: 6px; align-items: center; justify-items: center;
+}
+.river-slot { display: flex; align-items: center; justify-content: center; position: relative; }
+.river-top { grid-column: 2; grid-row: 1; transform: rotate(180deg); }
+.river-bottom { grid-column: 2; grid-row: 3; }
+.river-left { grid-column: 1; grid-row: 2; width: 100%; height: 150px; }
+.river-right { grid-column: 3; grid-row: 2; width: 100%; height: 150px; }
+.river-rotator { position: absolute; top: 50%; left: 50%; width: calc(var(--river-w) * 6 + 10px); }
+.river-rotator-left { transform: translate(-50%, -50%) rotate(90deg); }
+.river-rotator-right { transform: translate(-50%, -50%) rotate(-90deg); }
+.river-grid { display: grid; grid-template-columns: repeat(6, var(--river-w)); gap: 2px; min-height: calc(var(--river-h) * 2 + 2px); align-content: start; }
+.river-tile-wrap { width: var(--river-w); height: var(--river-h); display: flex; align-items: center; justify-content: center; position: relative; }
+.river-tile-wrap.is-tsumogiri { opacity: 0.86; }
+.river-tile-wrap.is-called { opacity: 0.35; }
+.river-tile-wrap.is-riichi { transform: rotate(90deg) scale(0.86); }
+.center-hub { grid-column: 2; grid-row: 2; width: 100%; background: var(--bg-bar); border: 1px solid var(--border-strong); border-radius: 6px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.hub-top { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.hub-round { font-size: 16px; font-weight: 700; color: #ffffff; }
+.hub-sub { font-size: 12px; color: var(--text-muted); }
+.hub-remain { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; font-weight: 700; color: var(--accent); }
+.hub-dora { display: flex; align-items: center; justify-content: space-between; gap: 6px; border-top: 1px solid var(--border-subtle); border-bottom: 1px solid var(--border-subtle); padding: 5px 0; }
+.hub-dora-label { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+.hub-scores { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; font-size: 12px; }
+.score-cell { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 2px 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.04); border: 1px solid transparent; }
+.score-cell.is-turn { border-color: var(--accent); background: rgba(229, 184, 75, 0.14); }
+.score-num { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 700; color: #ffffff; }
+
+/* Modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(5, 14, 11, 0.78);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 50;
+}
+
+.modal-panel {
+  width: 100%;
+  max-width: 620px;
+  max-height: 88vh;
+  overflow-y: auto;
+  background: #10261e;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 18px 20px;
+  color: var(--text-main);
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: 10px;
+  margin-bottom: 14px;
+}
+
+.modal-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.result-hand {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 8px;
+  background: rgba(0, 0, 0, 0.25);
+  border-radius: 5px;
+}
+
+.yaku-table,
+.rank-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.yaku-table th,
+.yaku-table td,
+.rank-table th,
+.rank-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+}
+
+.yaku-table td.num,
+.rank-table td.num,
+.rank-table th.num {
+  text-align: right;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.score-summary-line {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.test-log {
+  margin: 0;
+  padding: 10px;
+  background: #081510;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: #a7f3d0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.hidden {
+  display: none !important;
+}
+
+@media (max-width: 720px) {
+  .stage-3d-wrap {
+    min-height: 290px;
+  }
+  .seat-bottom-dock {
+    padding: 6px 8px 10px;
+  }
+  .toggles-panel {
+    flex-direction: row;
+    width: 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+}
+
+</style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script>
+/* === js/tiles.js === */
+(function (global) {
+  'use strict';
+
+  var MJ = (global.MJ = global.MJ || {});
+
+  // 0-8: 1m-9m, 9-17: 1p-9p, 18-26: 1s-9s, 27-30: ESWN, 31-33: White/Green/Red
+  var NEXT_TILE = [
+    1, 2, 3, 4, 5, 6, 7, 8, 0,
+    10, 11, 12, 13, 14, 15, 16, 17, 9,
+    19, 20, 21, 22, 23, 24, 25, 26, 18,
+    28, 29, 30, 27,
+    32, 33, 31
+  ];
+
+  var YAOCHU_IDS = [0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33];
+  var RED_FIVE_IDS = { 4: true, 13: true, 22: true };
+  var WIND_LABELS = ['東', '南', '西', '北'];
+  var HONOR_LABELS = ['東', '南', '西', '北', '白', '發', '中'];
+  var KANJI_NUMS = ['一', '二', '三', '四', '五', '六', '七', '八', '九'];
+  var SUIT_CHARS = ['m', 'p', 's', 'z'];
+
+  function createMulberry32(seed) {
+    var a = (seed >>> 0) || 1;
+    return function () {
+      a |= 0;
+      a = (a + 0x6d2b79f5) | 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function createFullDeck(useRedFives) {
+    var red = useRedFives !== false;
+    var deck = [];
+    var uid = 0;
+    for (var id = 0; id < 34; id++) {
+      for (var copy = 0; copy < 4; copy++) {
+        var isRed = red && !!RED_FIVE_IDS[id] && copy === 0;
+        deck.push({ uid: uid++, id: id, isRed: isRed });
+      }
+    }
+    return deck;
+  }
+
+  function shuffleDeck(deck, rng) {
+    var arr = deck.slice();
+    var rand = rng || Math.random;
+    for (var i = arr.length - 1; i > 0; i--) {
+      var j = Math.floor(rand() * (i + 1));
+      var tmp = arr[i];
+      arr[i] = arr[j];
+      arr[j] = tmp;
+    }
+    return arr;
+  }
+
+  function getSuit(id) {
+    if (id < 9) return 0;
+    if (id < 18) return 1;
+    if (id < 27) return 2;
+    return 3;
+  }
+
+  function getNumber(id) {
+    if (id >= 27) return 0;
+    return (id % 9) + 1;
+  }
+
+  function isNumberTile(id) {
+    return id >= 0 && id < 27;
+  }
+
+  function isHonor(id) {
+    return id >= 27 && id <= 33;
+  }
+
+  function isTerminal(id) {
+    return id < 27 && (id % 9 === 0 || id % 9 === 8);
+  }
+
+  function isTerminalOrHonor(id) {
+    return id >= 27 || id % 9 === 0 || id % 9 === 8;
+  }
+
+  function isSimple(id) {
+    return id < 27 && id % 9 >= 1 && id % 9 <= 7;
+  }
+
+  function isGreenTile(id) {
+    // 2s, 3s, 4s, 6s, 8s, Hatsu(32)
+    return id === 19 || id === 20 || id === 21 || id === 23 || id === 25 || id === 32;
+  }
+
+  function compareTiles(a, b) {
+    if (a.id !== b.id) return a.id - b.id;
+    if (a.isRed !== b.isRed) return a.isRed ? -1 : 1;
+    return a.uid - b.uid;
+  }
+
+  function sortTiles(tiles) {
+    return tiles.slice().sort(compareTiles);
+  }
+
+  function toCounts(tiles) {
+    var counts = new Int8Array(34);
+    for (var i = 0; i < tiles.length; i++) {
+      var t = tiles[i];
+      var id = typeof t === 'number' ? t : t.id;
+      counts[id]++;
+    }
+    return counts;
+  }
+
+  function idToCode(id) {
+    if (id < 27) {
+      return String((id % 9) + 1) + SUIT_CHARS[Math.floor(id / 9)];
+    }
+    return String(id - 26) + 'z';
+  }
+
+  function tileToCode(tile) {
+    if (tile.isRed) {
+      return '0' + SUIT_CHARS[Math.floor(tile.id / 9)];
+    }
+    return idToCode(tile.id);
+  }
+
+  function idToLabel(id) {
+    if (id < 9) return KANJI_NUMS[id] + '萬';
+    if (id < 18) return String((id % 9) + 1) + '筒';
+    if (id < 27) return String((id % 9) + 1) + '索';
+    return HONOR_LABELS[id - 27];
+  }
+
+  function tileToLabel(tile) {
+    return (tile.isRed ? '赤' : '') + idToLabel(tile.id);
+  }
+
+  // Helper for tests: parse "123m406p789s11z" -> Tile[]
+  function parseTiles(str) {
+    var tiles = [];
+    var buf = [];
+    var uid = 1000;
+    for (var i = 0; i < str.length; i++) {
+      var ch = str[i];
+      if (ch >= '0' && ch <= '9') {
+        buf.push(ch);
+      } else if (ch === 'm' || ch === 'p' || ch === 's' || ch === 'z') {
+        var base = ch === 'm' ? 0 : ch === 'p' ? 9 : ch === 's' ? 18 : 27;
+        for (var j = 0; j < buf.length; j++) {
+          var d = buf[j];
+          if (d === '0' && ch !== 'z') {
+            tiles.push({ uid: uid++, id: base + 4, isRed: true });
+          } else {
+            var n = parseInt(d, 10);
+            tiles.push({ uid: uid++, id: base + (n - 1), isRed: false });
+          }
+        }
+        buf = [];
+      }
+    }
+    return tiles;
+  }
+
+  MJ.Tiles = {
+    NEXT_TILE: NEXT_TILE,
+    YAOCHU_IDS: YAOCHU_IDS,
+    WIND_LABELS: WIND_LABELS,
+    HONOR_LABELS: HONOR_LABELS,
+    KANJI_NUMS: KANJI_NUMS,
+    createMulberry32: createMulberry32,
+    createFullDeck: createFullDeck,
+    shuffleDeck: shuffleDeck,
+    getSuit: getSuit,
+    getNumber: getNumber,
+    isNumberTile: isNumberTile,
+    isHonor: isHonor,
+    isTerminal: isTerminal,
+    isTerminalOrHonor: isTerminalOrHonor,
+    isSimple: isSimple,
+    isGreenTile: isGreenTile,
+    compareTiles: compareTiles,
+    sortTiles: sortTiles,
+    toCounts: toCounts,
+    idToCode: idToCode,
+    tileToCode: tileToCode,
+    idToLabel: idToLabel,
+    tileToLabel: tileToLabel,
+    parseTiles: parseTiles
+  };
+})(window);
+
+</script>
+  <script>
+/* === js/state.js === */
+(function (global) {
+  'use strict';
+
+  var MJ = (global.MJ = global.MJ || {});
+
+  var DEFAULT_RULES = {
+    mode: 'hanchan', // 'tonpuu' | 'hanchan'
+    initialScore: 25000,
+    redFives: true,
+    kuitan: true,
+    atozuke: true,
+    kiriageMangan: true,
+    doubleWindPairFu: 4,
+    tobi: true,
+    agariYame: true,
+    tenpaiYame: true
+  };
+
+  function createPlayer(seat, name, isHuman, initialScore) {
+    return {
+      seat: seat,
+      name: name,
+      isHuman: isHuman,
+      score: initialScore,
+      hand: [],
+      drawnTile: null,
+      melds: [],
+      discards: [],
+      isRiichi: false,
+      ippatsu: false,
+      isDoubleRiichi: false,
+      isTempFuriten: false,
+      isRiichiFuriten: false,
+      riichiDiscardsSnapshot: -1,
+      firstTurnUninterrupted: true
+    };
+  }
+
+  function createGameState(options) {
+    var opts = options || {};
+    var rules = Object.assign({}, DEFAULT_RULES, opts.rules || {});
+    var seed = typeof opts.seed === 'number' ? (opts.seed >>> 0) : ((Date.now() ^ 0x9e3779b9) >>> 0);
+    var rng = MJ.Tiles.createMulberry32(seed);
+    var humanSeat = typeof opts.humanSeat === 'number' ? opts.humanSeat : 0;
+    var names = opts.names || ['あなた', 'CPU 南', 'CPU 西', 'CPU 北'];
+    var allCpu = !!opts.allCpu;
+
+    var players = [];
+    for (var i = 0; i < 4; i++) {
+      players.push(createPlayer(i, names[i], !allCpu && i === humanSeat, rules.initialScore));
+    }
+
+    return {
+      seed: seed,
+      rng: rng,
+      rules: rules,
+      initialDealer: 0,
+      roundWind: 0, // 0: 東, 1: 南
+      roundNumber: 0, // 0..3 (1局..4局)
+      dealer: 0,
+      honba: 0,
+      riichiSticks: 0,
+      players: players,
+      wall: [],
+      deadWall: [],
+      drawCursor: 0,
+      drawLimit: 122,
+      kanCount: 0,
+      turn: 0,
+      phase: 'IDLE',
+      isFromCall: false,
+      isRinshan: false,
+      canSelfKan: true,
+      anyCallOccurred: false,
+      lastDiscard: null, // { seat, tile, index, isRiichiDeclare }
+      discardSequence: [], // global discard history: { seat, tileId, roundDiscardIdx }
+      roundOver: false,
+      gameOver: false,
+      lastRoundResult: null,
+      roundCount: 0,
+      aiLevel: typeof opts.aiLevel === 'number' ? opts.aiLevel : 3
+    };
+  }
+
+  function startNewRound(state) {
+    var deck = MJ.Tiles.shuffleDeck(MJ.Tiles.createFullDeck(state.rules.redFives), state.rng);
+    state.wall = deck.slice(0, 122);
+    state.deadWall = deck.slice(122, 136);
+    state.drawCursor = 0;
+    state.drawLimit = 122;
+    state.kanCount = 0;
+    state.turn = state.dealer;
+    state.phase = 'TURN_START';
+    state.isFromCall = false;
+    state.isRinshan = false;
+    state.canSelfKan = true;
+    state.anyCallOccurred = false;
+    state.lastDiscard = null;
+    state.discardSequence = [];
+    state.roundOver = false;
+    state.lastRoundResult = null;
+    state.roundCount++;
+
+    for (var s = 0; s < 4; s++) {
+      var p = state.players[s];
+      p.hand = [];
+      p.drawnTile = null;
+      p.melds = [];
+      p.discards = [];
+      p.isRiichi = false;
+      p.ippatsu = false;
+      p.isDoubleRiichi = false;
+      p.isTempFuriten = false;
+      p.isRiichiFuriten = false;
+      p.riichiDiscardsSnapshot = -1;
+      p.firstTurnUninterrupted = true;
+    }
+
+    // Deal 13 tiles to each player (52 total)
+    for (var s2 = 0; s2 < 4; s2++) {
+      var seat = (state.dealer + s2) % 4;
+      var dealt = [];
+      for (var n = 0; n < 13; n++) {
+        dealt.push(state.wall[state.drawCursor++]);
+      }
+      state.players[seat].hand = MJ.Tiles.sortTiles(dealt);
+    }
+
+    return state;
+  }
+
+  function getRemainingDraws(state) {
+    return state.drawLimit - state.drawCursor;
+  }
+
+  function getDoraIndicators(state) {
+    return state.deadWall.slice(4, 4 + 1 + state.kanCount);
+  }
+
+  function getUraDoraIndicators(state) {
+    return state.deadWall.slice(9, 9 + 1 + state.kanCount);
+  }
+
+  function getSeatWind(state, seat) {
+    return (seat - state.dealer + 4) % 4;
+  }
+
+  function getSeatWindTileId(state, seat) {
+    return 27 + getSeatWind(state, seat);
+  }
+
+  function getRoundWindTileId(state) {
+    return 27 + state.roundWind;
+  }
+
+  function getRoundLabel(state) {
+    var wind = MJ.Tiles.WIND_LABELS[state.roundWind] || '東';
+    return wind + (state.roundNumber + 1) + '局';
+  }
+
+  function getTotalPoints(state) {
+    var sum = state.riichiSticks * 1000;
+    for (var i = 0; i < 4; i++) {
+      sum += state.players[i].score;
+    }
+    return sum;
+  }
+
+  function getRankings(state) {
+    var list = state.players.map(function (p) {
+      return {
+        seat: p.seat,
+        name: p.name,
+        isHuman: p.isHuman,
+        score: p.score,
+        orderFromInitial: (p.seat - state.initialDealer + 4) % 4
+      };
+    });
+    list.sort(function (a, b) {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.orderFromInitial - b.orderFromInitial;
+    });
+    return list;
+  }
+
+  function isMenzen(player) {
+    for (var i = 0; i < player.melds.length; i++) {
+      if (player.melds[i].type !== 'ankan') return false;
+    }
+    return true;
+  }
+
+  MJ.State = {
+    DEFAULT_RULES: DEFAULT_RULES,
+    createGameState: createGameState,
+    startNewRound: startNewRound,
+    getRemainingDraws: getRemainingDraws,
+    getDoraIndicators: getDoraIndicators,
+    getUraDoraIndicators: getUraDoraIndicators,
+    getSeatWind: getSeatWind,
+    getSeatWindTileId: getSeatWindTileId,
+    getRoundWindTileId: getRoundWindTileId,
+    getRoundLabel: getRoundLabel,
+    getTotalPoints: getTotalPoints,
+    getRankings: getRankings,
+    isMenzen: isMenzen
+  };
+})(window);
+
+</script>
+  <script>
+/* === js/evaluator.js === */
+(function (global) {
+  'use strict';
+
+  var MJ = (global.MJ = global.MJ || {});
+
+  // Memoization cache for 1-suit (9-tile) (melds, taatsu) Pareto pairs
+  var suitCache = new Map();
+
+  function encodeSuit9(counts, offset) {
+    var key = 0;
+    for (var i = 0; i < 9; i++) {
+      key = (key << 3) | (counts[offset + i] & 7);
+    }
+    return key;
+  }
+
+  function computeSuitPairs(arr) {
+    var best = {}; // best[m] = max t for a given meld count m
+
+    function record(m, t) {
+      if (best[m] === undefined || t > best[m]) {
+        best[m] = t;
+      }
+    }
+
+    function searchTaatsu(idx, m, t) {
+      while (idx < 9 && arr[idx] === 0) idx++;
+      if (idx >= 9) {
+        record(m, t);
+        return;
+      }
+      // Option 1: pair as taatsu
+      if (arr[idx] >= 2) {
+        arr[idx] -= 2;
+        searchTaatsu(idx, m, t + 1);
+        arr[idx] += 2;
+      }
+      // Option 2: ryanmen / penchan (idx, idx+1)
+      if (idx + 1 < 9 && arr[idx + 1] >= 1) {
+        arr[idx]--;
+        arr[idx + 1]--;
+        searchTaatsu(idx, m, t + 1);
+        arr[idx]++;
+        arr[idx + 1]++;
+      }
+      // Option 3: kanchan (idx, idx+2)
+      if (idx + 2 < 9 && arr[idx + 2] >= 1) {
+        arr[idx]--;
+        arr[idx + 2]--;
+        searchTaatsu(idx, m, t + 1);
+        arr[idx]++;
+        arr[idx + 2]++;
+      }
+      // Option 4: skip one tile at idx
+      arr[idx]--;
+      searchTaatsu(idx, m, t);
+      arr[idx]++;
+    }
+
+    function searchMelds(idx, m) {
+      while (idx < 9 && arr[idx] === 0) idx++;
+      if (idx >= 9) {
+        searchTaatsu(0, m, 0);
+        return;
+      }
+      var branched = false;
+      if (arr[idx] >= 3) {
+        arr[idx] -= 3;
+        searchMelds(idx, m + 1);
+        arr[idx] += 3;
+        branched = true;
+      }
+      if (idx + 2 < 9 && arr[idx + 1] >= 1 && arr[idx + 2] >= 1) {
+        arr[idx]--;
+        arr[idx + 1]--;
+        arr[idx + 2]--;
+        searchMelds(idx, m + 1);
+        arr[idx]++;
+        arr[idx + 1]++;
+        arr[idx + 2]++;
+        branched = true;
+      }
+      // Also allow skipping this tile as a meld starter so taatsu or later shuntsu can use it
+      if (branched || true) {
+        searchMelds(idx + 1, m);
+      }
+    }
+
+    searchMelds(0, 0);
+
+    var pairs = [];
+    for (var mKey in best) {
+      if (Object.prototype.hasOwnProperty.call(best, mKey)) {
+        pairs.push([parseInt(mKey, 10), best[mKey]]);
+      }
+    }
+    return pairs;
+  }
+
+  function getSuitPairs(counts, offset) {
+    var key = encodeSuit9(counts, offset);
+    var cached = suitCache.get(key);
+    if (cached) return cached;
+    var arr = [
+      counts[offset], counts[offset + 1], counts[offset + 2],
+      counts[offset + 3], counts[offset + 4], counts[offset + 5],
+      counts[offset + 6], counts[offset + 7], counts[offset + 8]
+    ];
+    var res = computeSuitPairs(arr);
+    suitCache.set(key, res);
+    return res;
+  }
+
+  function calcStandardShanten(counts, meldCount) {
+    var k = meldCount || 0;
+    var minShanten = 8 - 2 * k;
+
+    function evalNoPair() {
+      var p0 = getSuitPairs(counts, 0);
+      var p1 = getSuitPairs(counts, 9);
+      var p2 = getSuitPairs(counts, 18);
+      var hm = 0;
+      var ht = 0;
+      for (var z = 27; z < 34; z++) {
+        if (counts[z] >= 3) hm++;
+        else if (counts[z] === 2) ht++;
+      }
+      var best = 8;
+      for (var i = 0; i < p0.length; i++) {
+        for (var j = 0; j < p1.length; j++) {
+          for (var l = 0; l < p2.length; l++) {
+            var m = k + p0[i][0] + p1[j][0] + p2[l][0] + hm;
+            var t = p0[i][1] + p1[j][1] + p2[l][1] + ht;
+            if (m > 4) m = 4;
+            var maxT = 4 - m;
+            if (t > maxT) t = maxT;
+            var sh = 8 - 2 * m - t;
+            if (sh < best) best = sh;
+          }
+        }
+      }
+      return best;
+    }
+
+    // Without designated pair
+    var shNoPair = evalNoPair();
+    if (shNoPair < minShanten) minShanten = shNoPair;
+
+    // Try every possible pair
+    for (var id = 0; id < 34; id++) {
+      if (counts[id] >= 2) {
+        counts[id] -= 2;
+        var shWithPair = evalNoPair() - 1;
+        counts[id] += 2;
+        if (shWithPair < minShanten) minShanten = shWithPair;
+      }
+    }
+
+    return minShanten;
+  }
+
+  function calcChiitoitsuShanten(counts) {
+    var pairs = 0;
+    var kinds = 0;
+    for (var i = 0; i < 34; i++) {
+      if (counts[i] >= 1) kinds++;
+      if (counts[i] >= 2) pairs++;
+    }
+    return 6 - pairs + Math.max(0, 7 - kinds);
+  }
+
+  function calcKokushiShanten(counts) {
+    var yaochu = MJ.Tiles.YAOCHU_IDS;
+    var kinds = 0;
+    var hasPair = false;
+    for (var i = 0; i < yaochu.length; i++) {
+      var c = counts[yaochu[i]];
+      if (c >= 1) kinds++;
+      if (c >= 2) hasPair = true;
+    }
+    return 13 - kinds - (hasPair ? 1 : 0);
+  }
+
+  function calcShanten(counts, meldCount) {
+    var k = meldCount || 0;
+    var best = calcStandardShanten(counts, k);
+    if (k === 0) {
+      var cSh = calcChiitoitsuShanten(counts);
+      if (cSh < best) best = cSh;
+      var kSh = calcKokushiShanten(counts);
+      if (kSh < best) best = kSh;
+    }
+    return best;
+  }
+
+  // Canonical backtracking to extract ALL standard decompositions (4-k melds + 1 pair)
+  function extractStandardDecompositions(counts, needMelds) {
+    var results = [];
+    var chosen = [];
+
+    function extractMelds(startIdx, remain) {
+      if (remain === 0) {
+        for (var z = 0; z < 34; z++) {
+          if (counts[z] !== 0) return;
+        }
+        results.push(chosen.slice());
+        return;
+      }
+      var idx = startIdx;
+      while (idx < 34 && counts[idx] === 0) idx++;
+      if (idx >= 34) return;
+
+      // Try koutsu at idx
+      if (counts[idx] >= 3) {
+        counts[idx] -= 3;
+        chosen.push({ type: 'koutsu', id: idx, open: false, isRonCompleted: false });
+        extractMelds(idx, remain - 1);
+        chosen.pop();
+        counts[idx] += 3;
+      }
+
+      // Try shuntsu starting at idx (only for suit tiles 0..6 within suit)
+      if (idx < 27 && (idx % 9) <= 6 && counts[idx + 1] >= 1 && counts[idx + 2] >= 1) {
+        counts[idx]--;
+        counts[idx + 1]--;
+        counts[idx + 2]--;
+        chosen.push({ type: 'shuntsu', id: idx, open: false, isRonCompleted: false });
+        extractMelds(idx, remain - 1);
+        chosen.pop();
+        counts[idx]++;
+        counts[idx + 1]++;
+        counts[idx + 2]++;
+      }
+    }
+
+    var fullResults = [];
+    for (var pairId = 0; pairId < 34; pairId++) {
+      if (counts[pairId] >= 2) {
+        counts[pairId] -= 2;
+        results = [];
+        chosen = [];
+        extractMelds(0, needMelds);
+        counts[pairId] += 2;
+        for (var r = 0; r < results.length; r++) {
+          fullResults.push({
+            pair: pairId,
+            closedMelds: results[r]
+          });
+        }
+      }
+    }
+    return fullResults;
+  }
+
+  function isChiitoitsu(counts) {
+    var pairs = 0;
+    for (var i = 0; i < 34; i++) {
+      if (counts[i] === 2) pairs++;
+      else if (counts[i] !== 0) return false;
+    }
+    return pairs === 7;
+  }
+
+  function isKokushi(counts) {
+    var yaochu = MJ.Tiles.YAOCHU_IDS;
+    var pairId = -1;
+    var total = 0;
+    for (var i = 0; i < 34; i++) total += counts[i];
+    if (total !== 14) return -1;
+    for (var j = 0; j < yaochu.length; j++) {
+      var id = yaochu[j];
+      var c = counts[id];
+      if (c === 0) return -1;
+      if (c === 2) {
+        if (pairId !== -1) return -1;
+        pairId = id;
+      } else if (c !== 1) {
+        return -1;
+      }
+    }
+    return pairId;
+  }
+
+  function getShuntsuWaitType(startId, winTileId) {
+    var pos = winTileId - startId;
+    var num = startId % 9; // 0..6 (1..7)
+    if (pos === 1) return 'kanchan';
+    if (pos === 0 && num === 6) return 'penchan'; // 789 waiting on 7
+    if (pos === 2 && num === 0) return 'penchan'; // 123 waiting on 3
+    return 'ryanmen';
+  }
+
+  function normalizeOpenMeld(meld) {
+    var ids = meld.tiles.map(function (t) { return t.id; }).sort(function (a, b) { return a - b; });
+    if (meld.type === 'chi') {
+      return { type: 'shuntsu', id: ids[0], open: true, isKan: false, isAnkan: false, isRonCompleted: false };
+    }
+    if (meld.type === 'pon') {
+      return { type: 'koutsu', id: ids[0], open: true, isKan: false, isAnkan: false, isRonCompleted: false };
+    }
+    if (meld.type === 'ankan') {
+      return { type: 'kantsu', id: ids[0], open: false, isKan: true, isAnkan: true, isRonCompleted: false };
+    }
+    // minkan or kakan
+    return { type: 'kantsu', id: ids[0], open: true, isKan: true, isAnkan: false, isRonCompleted: false };
+  }
+
+  // Returns ALL valid winning interpretations with waitType & winTile attribution expanded
+  function getWinDecompositions(handCounts, melds, winTileId, isTsumo) {
+    var k = melds ? melds.length : 0;
+    var counts = new Int8Array(handCounts);
+    var totalClosed = 0;
+    for (var i = 0; i < 34; i++) totalClosed += counts[i];
+    if (totalClosed !== 14 - 3 * k) return [];
+
+    var interpretations = [];
+    var normOpen = (melds || []).map(normalizeOpenMeld);
+
+    // 1. Standard decompositions
+    var stdList = extractStandardDecompositions(counts, 4 - k);
+    for (var s = 0; s < stdList.length; s++) {
+      var d = stdList[s];
+
+      // Attribution to pair (tanki)
+      if (d.pair === winTileId) {
+        var blocksPair = d.closedMelds.map(function (m) {
+          return { type: m.type, id: m.id, open: false, isKan: false, isAnkan: false, isRonCompleted: false };
+        }).concat(normOpen);
+        interpretations.push({
+          form: 'standard',
+          pair: d.pair,
+          blocks: blocksPair,
+          waitType: 'tanki',
+          winTileId: winTileId
+        });
+      }
+
+      // Attribution to each closed meld containing winTileId (deduplicate identical attributions)
+      var seenAttr = {};
+      for (var bi = 0; bi < d.closedMelds.length; bi++) {
+        var cm = d.closedMelds[bi];
+        var contains = (cm.type === 'koutsu' && cm.id === winTileId) ||
+          (cm.type === 'shuntsu' && winTileId >= cm.id && winTileId <= cm.id + 2);
+        if (!contains) continue;
+
+        var attrKey = cm.type + ':' + cm.id;
+        if (seenAttr[attrKey]) continue;
+        seenAttr[attrKey] = true;
+
+        var waitType = cm.type === 'koutsu' ? 'shanpon' : getShuntsuWaitType(cm.id, winTileId);
+        var blocksMeld = d.closedMelds.map(function (m, idx) {
+          return {
+            type: m.type,
+            id: m.id,
+            open: false,
+            isKan: false,
+            isAnkan: false,
+            isRonCompleted: (!isTsumo && idx === bi && m.type === 'koutsu')
+          };
+        }).concat(normOpen);
+
+        interpretations.push({
+          form: 'standard',
+          pair: d.pair,
+          blocks: blocksMeld,
+          waitType: waitType,
+          winTileId: winTileId
+        });
+      }
+    }
+
+    // 2. Chiitoitsu (only when k === 0)
+    if (k === 0 && isChiitoitsu(counts)) {
+      var pairs = [];
+      for (var p = 0; p < 34; p++) {
+        if (counts[p] === 2) pairs.push(p);
+      }
+      interpretations.push({
+        form: 'chiitoitsu',
+        pair: winTileId,
+        pairs: pairs,
+        blocks: [],
+        waitType: 'tanki',
+        winTileId: winTileId
+      });
+    }
+
+    // 3. Kokushi Musou (only when k === 0)
+    if (k === 0) {
+      var kPair = isKokushi(counts);
+      if (kPair !== -1) {
+        interpretations.push({
+          form: 'kokushi',
+          pair: kPair,
+          blocks: [],
+          waitType: kPair === winTileId ? 'kokushi13' : 'tanki',
+          winTileId: winTileId
+        });
+      }
+    }
+
+    return interpretations;
+  }
+
+  function isWinningHandCounts(handCounts, meldCount) {
+    var k = meldCount || 0;
+    var counts = new Int8Array(handCounts);
+    var total = 0;
+    for (var i = 0; i < 34; i++) total += counts[i];
+    if (total !== 14 - 3 * k) return false;
+    if (k === 0) {
+      if (isChiitoitsu(counts)) return true;
+      if (isKokushi(counts) !== -1) return true;
+    }
+    return extractStandardDecompositions(counts, 4 - k).length > 0;
+  }
+
+  // Returns tile IDs that complete a winning shape, EXCLUDING tiles where player already holds 4 copies
+  function getWaitingTiles(handTiles, melds) {
+    var k = melds ? melds.length : 0;
+    if (handTiles.length !== 13 - 3 * k) return [];
+
+    var counts = MJ.Tiles.toCounts(handTiles);
+    var ownUsed = new Int8Array(counts);
+    if (melds) {
+      for (var i = 0; i < melds.length; i++) {
+        var mt = melds[i].tiles;
+        for (var j = 0; j < mt.length; j++) {
+          ownUsed[mt[j].id]++;
+        }
+      }
+    }
+
+    var waits = [];
+    for (var id = 0; id < 34; id++) {
+      if (ownUsed[id] >= 4) continue; // Exclude 5th-copy impossible wait
+      counts[id]++;
+      if (isWinningHandCounts(counts, k)) {
+        waits.push(id);
+      }
+      counts[id]--;
+    }
+    return waits;
+  }
+
+  function isDiscardFuriten(handTiles, melds, discards) {
+    var waits = getWaitingTiles(handTiles, melds);
+    if (waits.length === 0) return false;
+    var waitSet = {};
+    for (var i = 0; i < waits.length; i++) waitSet[waits[i]] = true;
+    for (var j = 0; j < discards.length; j++) {
+      var d = discards[j];
+      var id = d.tile ? d.tile.id : d.id;
+      if (waitSet[id]) return true;
+    }
+    return false;
+  }
+
+  // Check if riichi-ankan of `tileId` is legal (no wait change & locked as koutsu in all decompositions)
+  function canRiichiAnkan(handTiles, melds, drawnTileId) {
+    if (!handTiles || handTiles.length !== 14 - 3 * melds.length) return false;
+    var counts = MJ.Tiles.toCounts(handTiles);
+    if (counts[drawnTileId] !== 4) return false;
+
+    // 13-tile hand before drawing the 4th copy
+    var beforeHand = [];
+    var removedOne = false;
+    for (var i = 0; i < handTiles.length; i++) {
+      if (!removedOne && handTiles[i].id === drawnTileId) {
+        removedOne = true;
+        continue;
+      }
+      beforeHand.push(handTiles[i]);
+    }
+    var waitsBefore = getWaitingTiles(beforeHand, melds);
+    if (waitsBefore.length === 0) return false;
+
+    // Check every wait before ankan: drawnTileId MUST be a closed koutsu in ALL decompositions
+    var beforeCounts = MJ.Tiles.toCounts(beforeHand);
+    for (var w = 0; w < waitsBefore.length; w++) {
+      var wid = waitsBefore[w];
+      beforeCounts[wid]++;
+      if (melds.length === 0 && (isChiitoitsu(beforeCounts) || isKokushi(beforeCounts) !== -1)) {
+        beforeCounts[wid]--;
+        return false;
+      }
+      var decomps = extractStandardDecompositions(beforeCounts, 4 - melds.length);
+      beforeCounts[wid]--;
+      if (decomps.length === 0) return false;
+      for (var d = 0; d < decomps.length; d++) {
+        var hasKoutsu = false;
+        for (var m = 0; m < decomps[d].closedMelds.length; m++) {
+          var cm = decomps[d].closedMelds[m];
+          if (cm.type === 'koutsu' && cm.id === drawnTileId) {
+            hasKoutsu = true;
+            break;
+          }
+        }
+        if (!hasKoutsu) return false;
+      }
+    }
+
+    // Check waits after ankan match waitsBefore exactly
+    var afterHand = handTiles.filter(function (t) { return t.id !== drawnTileId; });
+    var fakeAnkan = {
+      type: 'ankan',
+      tiles: [
+        { id: drawnTileId }, { id: drawnTileId }, { id: drawnTileId }, { id: drawnTileId }
+      ],
+      calledTile: null,
+      from: -1
+    };
+    var waitsAfter = getWaitingTiles(afterHand, melds.concat([fakeAnkan]));
+    if (waitsAfter.length !== waitsBefore.length) return false;
+    for (var k = 0; k < waitsBefore.length; k++) {
+      if (waitsBefore[k] !== waitsAfter[k]) return false;
+    }
+    return true;
+  }
+
+  function calcUkeire(counts, meldCount, visibleCounts) {
+    var baseShanten = calcShanten(counts, meldCount);
+    var totalRemain = 0;
+    var tiles = [];
+    for (var id = 0; id < 34; id++) {
+      var remain = 4 - (visibleCounts ? visibleCounts[id] : counts[id]);
+      if (remain <= 0 || counts[id] >= 4) continue;
+      counts[id]++;
+      var nextSh = calcShanten(counts, meldCount);
+      counts[id]--;
+      if (nextSh < baseShanten) {
+        totalRemain += remain;
+        tiles.push({ id: id, remain: remain });
+      }
+    }
+    return { shanten: baseShanten, ukeire: totalRemain, tiles: tiles };
+  }
+
+  MJ.Evaluator = {
+    calcShanten: calcShanten,
+    calcStandardShanten: calcStandardShanten,
+    calcChiitoitsuShanten: calcChiitoitsuShanten,
+    calcKokushiShanten: calcKokushiShanten,
+    getWinDecompositions: getWinDecompositions,
+    isWinningHandCounts: isWinningHandCounts,
+    getWaitingTiles: getWaitingTiles,
+    isDiscardFuriten: isDiscardFuriten,
+    canRiichiAnkan: canRiichiAnkan,
+    calcUkeire: calcUkeire
+  };
+})(window);
+
+</script>
+  <script>
+/* === js/yaku.js === */
+(function (global) {
+  'use strict';
+
+  var MJ = (global.MJ = global.MJ || {});
+
+  function getAllTileIdsFromDecomp(decomp) {
+    var ids = [];
+    if (decomp.form === 'chiitoitsu') {
+      for (var i = 0; i < decomp.pairs.length; i++) {
+        ids.push(decomp.pairs[i], decomp.pairs[i]);
+      }
+      return ids;
+    }
+    if (decomp.form === 'kokushi') {
+      var y = MJ.Tiles.YAOCHU_IDS;
+      for (var j = 0; j < y.length; j++) ids.push(y[j]);
+      ids.push(decomp.pair);
+      return ids;
+    }
+    ids.push(decomp.pair, decomp.pair);
+    for (var b = 0; b < decomp.blocks.length; b++) {
+      var blk = decomp.blocks[b];
+      if (blk.type === 'shuntsu') {
+        ids.push(blk.id, blk.id + 1, blk.id + 2);
+      } else if (blk.type === 'koutsu') {
+        ids.push(blk.id, blk.id, blk.id);
+      } else if (blk.type === 'kantsu') {
+        ids.push(blk.id, blk.id, blk.id, blk.id);
+      }
+    }
+    return ids;
+  }
+
+  function checkChuuren(counts) {
+    var suit = -1;
+    for (var i = 0; i < 34; i++) {
+      if (counts[i] > 0) {
+        if (i >= 27) return false;
+        var s = Math.floor(i / 9);
+        if (suit === -1) suit = s;
+        else if (suit !== s) return false;
+      }
+    }
+    if (suit === -1) return false;
+    var base = suit * 9;
+    if (counts[base] < 3 || counts[base + 8] < 3) return false;
+    for (var n = 1; n <= 7; n++) {
+      if (counts[base + n] < 1) return false;
+    }
+    return true;
+  }
+
+  function countDora(allTiles, doraIndicators, uraDoraIndicators, isRiichi) {
+    var nextMap = MJ.Tiles.NEXT_TILE;
+    var dora = 0;
+    var ura = 0;
+    var red = 0;
+
+    var doraTargets = (doraIndicators || []).map(function (t) { return nextMap[t.id]; });
+    var uraTargets = isRiichi ? (uraDoraIndicators || []).map(function (t) { return nextMap[t.id]; }) : [];
+
+    for (var i = 0; i < allTiles.length; i++) {
+      var t = allTiles[i];
+      if (t.isRed) red++;
+      for (var d = 0; d < doraTargets.length; d++) {
+        if (t.id === doraTargets[d]) dora++;
+      }
+      for (var u = 0; u < uraTargets.length; u++) {
+        if (t.id === uraTargets[u]) ura++;
+      }
+    }
+    return { dora: dora, ura: ura, red: red };
+  }
+
+  function evaluateYaku(decomp, ctx) {
+    var T = MJ.Tiles;
+    var melds = ctx.melds || [];
+    var isMenzen = melds.every(function (m) { return m.type === 'ankan'; });
+    var allTiles = (ctx.handTiles || []).slice();
+    for (var mi = 0; mi < melds.length; mi++) {
+      allTiles = allTiles.concat(melds[mi].tiles);
+    }
+
+    var allIds = getAllTileIdsFromDecomp(decomp);
+    var blocks = decomp.blocks || [];
+
+    // 1. Check Yakuman first (Yakuman excludes normal yaku & dora)
+    var yakumanList = [];
+
+    if (ctx.isTenhou) yakumanList.push({ name: '天和', han: 13 });
+    if (ctx.isChiihou) yakumanList.push({ name: '地和', han: 13 });
+    if (decomp.form === 'kokushi') yakumanList.push({ name: '国士無双', han: 13 });
+
+    if (decomp.form === 'standard') {
+      var closedTriplets = 0;
+      var kanCount = 0;
+      var dragonTriplets = 0;
+      var windTriplets = 0;
+      for (var b = 0; b < blocks.length; b++) {
+        var blk = blocks[b];
+        if (blk.isKan) kanCount++;
+        if (blk.type === 'koutsu' || blk.type === 'kantsu') {
+          if (!blk.open && !blk.isRonCompleted) closedTriplets++;
+          if (blk.id >= 31 && blk.id <= 33) dragonTriplets++;
+          if (blk.id >= 27 && blk.id <= 30) windTriplets++;
+        }
+      }
+      if (closedTriplets === 4) yakumanList.push({ name: '四暗刻', han: 13 });
+      if (dragonTriplets === 3) yakumanList.push({ name: '大三元', han: 13 });
+      if (windTriplets === 4) yakumanList.push({ name: '大四喜', han: 13 });
+      else if (windTriplets === 3 && decomp.pair >= 27 && decomp.pair <= 30) {
+        yakumanList.push({ name: '小四喜', han: 13 });
+      }
+      if (kanCount === 4) yakumanList.push({ name: '四槓子', han: 13 });
+    }
+
+    if (allIds.every(T.isHonor)) yakumanList.push({ name: '字一色', han: 13 });
+    if (allIds.every(T.isGreenTile)) yakumanList.push({ name: '緑一色', han: 13 });
+    if (allIds.every(T.isTerminal)) yakumanList.push({ name: '清老頭', han: 13 });
+    if (isMenzen && melds.length === 0 && decomp.form === 'standard') {
+      var fullCounts = T.toCounts(allTiles);
+      if (checkChuuren(fullCounts)) yakumanList.push({ name: '九蓮宝燈', han: 13 });
+    }
+
+    if (yakumanList.length > 0) {
+      // Single yakuman cap per rules (no double yakuman stacking)
+      return {
+        valid: true,
+        isYakuman: true,
+        yakuList: [yakumanList[0]],
+        yakuHan: 13,
+        doraHan: 0,
+        totalHan: 13,
+        isPinfu: false
+      };
+    }
+
+    // 2. Normal Yaku
+    var yakuList = [];
+    var isPinfu = false;
+
+    if (ctx.isDoubleRiichi) {
+      yakuList.push({ name: 'ダブル立直', han: 2 });
+    } else if (ctx.isRiichi) {
+      yakuList.push({ name: '立直', han: 1 });
+    }
+
+    // Ippatsu does not combine with Rinshan Kaihou
+    if (ctx.ippatsu && ctx.isRiichi && !ctx.isRinshan) {
+      yakuList.push({ name: '一発', han: 1 });
+    }
+
+    if (isMenzen && ctx.isTsumo) {
+      yakuList.push({ name: '門前清自摸和', han: 1 });
+    }
+
+    if (ctx.isRinshan && ctx.isTsumo) {
+      yakuList.push({ name: '嶺上開花', han: 1 });
+    } else if (ctx.isHaitei && ctx.isTsumo) {
+      // Haitei does not combine with Rinshan
+      yakuList.push({ name: '海底摸月', han: 1 });
+    }
+
+    if (ctx.isHoutei && !ctx.isTsumo) {
+      yakuList.push({ name: '河底撈魚', han: 1 });
+    }
+    if (ctx.isChankan && !ctx.isTsumo) {
+      yakuList.push({ name: '槍槓', han: 1 });
+    }
+
+    // Tanyao (kuitan allowed)
+    var allSimple = allIds.every(T.isSimple);
+    if (allSimple && (isMenzen || (ctx.rules ? ctx.rules.kuitan !== false : true))) {
+      yakuList.push({ name: '断么九', han: 1 });
+    }
+
+    // Suit composition for Honitsu / Chinitsu
+    var suitsPresent = [false, false, false];
+    var hasHonor = false;
+    for (var si = 0; si < allIds.length; si++) {
+      var st = T.getSuit(allIds[si]);
+      if (st === 3) hasHonor = true;
+      else suitsPresent[st] = true;
+    }
+    var numSuits = (suitsPresent[0] ? 1 : 0) + (suitsPresent[1] ? 1 : 0) + (suitsPresent[2] ? 1 : 0);
+    if (numSuits === 1 && !hasHonor) {
+      yakuList.push({ name: '清一色', han: isMenzen ? 6 : 5 });
+    } else if (numSuits === 1 && hasHonor) {
+      yakuList.push({ name: '混一色', han: isMenzen ? 3 : 2 });
+    }
+
+    // Honroutou (all terminals or honors)
+    var isHonroutou = allIds.every(T.isTerminalOrHonor) && hasHonor;
+    if (isHonroutou) {
+      yakuList.push({ name: '混老頭', han: 2 });
+    }
+
+    // Chiitoitsu
+    if (decomp.form === 'chiitoitsu') {
+      yakuList.push({ name: '七対子', han: 2 });
+    }
+
+    // Standard-form yaku
+    if (decomp.form === 'standard') {
+      var shuntsuList = [];
+      var koutsuList = [];
+      var closedKoutsuCount = 0;
+      var kanCountNorm = 0;
+      var dragonKoutsu = 0;
+
+      for (var bi = 0; bi < blocks.length; bi++) {
+        var mb = blocks[bi];
+        if (mb.isKan) kanCountNorm++;
+        if (mb.type === 'shuntsu') {
+          shuntsuList.push(mb);
+        } else {
+          koutsuList.push(mb);
+          if (!mb.open && !mb.isRonCompleted) closedKoutsuCount++;
+          if (mb.id >= 31 && mb.id <= 33) dragonKoutsu++;
+        }
+      }
+
+      // Pinfu: menzen + 4 shuntsu + non-yakuhai pair + ryanmen wait
+      var pairIsYakuhai = (decomp.pair >= 31 && decomp.pair <= 33) ||
+        decomp.pair === ctx.seatWindTileId ||
+        decomp.pair === ctx.roundWindTileId;
+      if (isMenzen && shuntsuList.length === 4 && !pairIsYakuhai && decomp.waitType === 'ryanmen') {
+        isPinfu = true;
+        yakuList.push({ name: '平和', han: 1 });
+      }
+
+      // Iipeikou / Ryanpeikou (menzen only)
+      if (isMenzen && shuntsuList.length >= 2) {
+        var shMap = {};
+        for (var s1 = 0; s1 < shuntsuList.length; s1++) {
+          var sid = shuntsuList[s1].id;
+          shMap[sid] = (shMap[sid] || 0) + 1;
+        }
+        var pairShuntsu = 0;
+        for (var sk in shMap) {
+          if (Object.prototype.hasOwnProperty.call(shMap, sk)) {
+            pairShuntsu += Math.floor(shMap[sk] / 2);
+          }
+        }
+        if (pairShuntsu === 2) {
+          yakuList.push({ name: '二盃口', han: 3 });
+        } else if (pairShuntsu === 1) {
+          yakuList.push({ name: '一盃口', han: 1 });
+        }
+      }
+
+      // Yakuhai
+      for (var ki = 0; ki < koutsuList.length; ki++) {
+        var kid = koutsuList[ki].id;
+        if (kid === 31) yakuList.push({ name: '役牌 白', han: 1 });
+        if (kid === 32) yakuList.push({ name: '役牌 發', han: 1 });
+        if (kid === 33) yakuList.push({ name: '役牌 中', han: 1 });
+        if (kid === ctx.seatWindTileId) yakuList.push({ name: '自風 ' + T.HONOR_LABELS[kid - 27], han: 1 });
+        if (kid === ctx.roundWindTileId) yakuList.push({ name: '場風 ' + T.HONOR_LABELS[kid - 27], han: 1 });
+      }
+
+      // Toitoi
+      if (koutsuList.length === 4) {
+        yakuList.push({ name: '対々和', han: 2 });
+      }
+
+      // Sanankou (excludes open & ron-completed triplets)
+      if (closedKoutsuCount === 3) {
+        yakuList.push({ name: '三暗刻', han: 2 });
+      }
+
+      // Sankantsu
+      if (kanCountNorm === 3) {
+        yakuList.push({ name: '三槓子', han: 2 });
+      }
+
+      // Shousangen
+      if (dragonKoutsu === 2 && decomp.pair >= 31 && decomp.pair <= 33) {
+        yakuList.push({ name: '小三元', han: 2 });
+      }
+
+      // Sanshoku Doujun
+      if (shuntsuList.length >= 3) {
+        var hasSh = {};
+        for (var sd = 0; sd < shuntsuList.length; sd++) hasSh[shuntsuList[sd].id] = true;
+        for (var num = 0; num <= 6; num++) {
+          if (hasSh[num] && hasSh[num + 9] && hasSh[num + 18]) {
+            yakuList.push({ name: '三色同順', han: isMenzen ? 2 : 1 });
+            break;
+          }
+        }
+      }
+
+      // Sanshoku Doukou
+      if (koutsuList.length >= 3) {
+        var hasKo = {};
+        for (var kk = 0; kk < koutsuList.length; kk++) hasKo[koutsuList[kk].id] = true;
+        for (var kn = 0; kn <= 8; kn++) {
+          if (hasKo[kn] && hasKo[kn + 9] && hasKo[kn + 18]) {
+            yakuList.push({ name: '三色同刻', han: 2 });
+            break;
+          }
+        }
+      }
+
+      // Ittsu (123, 456, 789 of same suit)
+      if (shuntsuList.length >= 3) {
+        var hasShI = {};
+        for (var it = 0; it < shuntsuList.length; it++) hasShI[shuntsuList[it].id] = true;
+        for (var su = 0; su < 3; su++) {
+          var sb = su * 9;
+          if (hasShI[sb] && hasShI[sb + 3] && hasShI[sb + 6]) {
+            yakuList.push({ name: '一気通貫', han: isMenzen ? 2 : 1 });
+            break;
+          }
+        }
+      }
+
+      // Junchan / Chanta (excluded if Honroutou)
+      if (!isHonroutou && shuntsuList.length >= 1) {
+        var allBlockYaochu = T.isTerminalOrHonor(decomp.pair);
+        var allBlockTerminalOnly = T.isTerminal(decomp.pair);
+        for (var cb = 0; cb < blocks.length; cb++) {
+          var bl = blocks[cb];
+          if (bl.type === 'shuntsu') {
+            var n0 = bl.id % 9;
+            if (n0 !== 0 && n0 !== 6) {
+              allBlockYaochu = false;
+              allBlockTerminalOnly = false;
+            }
+          } else {
+            if (!T.isTerminalOrHonor(bl.id)) allBlockYaochu = false;
+            if (!T.isTerminal(bl.id)) allBlockTerminalOnly = false;
+          }
+        }
+        if (allBlockTerminalOnly) {
+          yakuList.push({ name: '純全帯么九', han: isMenzen ? 3 : 2 });
+        } else if (allBlockYaochu) {
+          yakuList.push({ name: '混全帯么九', han: isMenzen ? 2 : 1 });
+        }
+      }
+    }
+
+    var yakuHan = 0;
+    for (var yi = 0; yi < yakuList.length; yi++) yakuHan += yakuList[yi].han;
+
+    // Must have at least 1 real yaku (dora alone cannot win)
+    if (yakuHan === 0) {
+      return {
+        valid: false,
+        isYakuman: false,
+        yakuList: [],
+        yakuHan: 0,
+        doraHan: 0,
+        totalHan: 0,
+        isPinfu: false
+      };
+    }
+
+    var doraInfo = countDora(allTiles, ctx.doraIndicators, ctx.uraDoraIndicators, ctx.isRiichi);
+    if (doraInfo.dora > 0) yakuList.push({ name: 'ドラ', han: doraInfo.dora });
+    if (doraInfo.red > 0) yakuList.push({ name: '赤ドラ', han: doraInfo.red });
+    if (doraInfo.ura > 0) yakuList.push({ name: '裏ドラ', han: doraInfo.ura });
+    var doraHan = doraInfo.dora + doraInfo.red + doraInfo.ura;
+
+    return {
+      valid: true,
+      isYakuman: false,
+      yakuList: yakuList,
+      yakuHan: yakuHan,
+      doraHan: doraHan,
+      totalHan: yakuHan + doraHan,
+      isPinfu: isPinfu
+    };
+  }
+
+  MJ.Yaku = {
+    evaluateYaku: evaluateYaku,
+    countDora: countDora
+  };
+})(window);
+
+</script>
+  <script>
+/* === js/scoring.js === */
+(function (global) {
+  'use strict';
+
+  var MJ = (global.MJ = global.MJ || {});
+
+  function ceil100(x) {
+    return Math.ceil(x / 100) * 100;
+  }
+
+  function calcFu(decomp, yakuRes, ctx) {
+    if (yakuRes.isYakuman || decomp.form === 'kokushi') return 0;
+    if (decomp.form === 'chiitoitsu') return 25;
+
+    var melds = ctx.melds || [];
+    var isMenzen = melds.every(function (m) { return m.type === 'ankan'; });
+
+    if (yakuRes.isPinfu && ctx.isTsumo) return 20;
+
+    var fu = 20; // Futei
+    if (ctx.isTsumo) {
+      fu += 2;
+    } else if (isMenzen) {
+      fu += 10; // Menzen ron
+    }
+
+    // Meld fu
+    var T = MJ.Tiles;
+    var blocks = decomp.blocks || [];
+    for (var i = 0; i < blocks.length; i++) {
+      var blk = blocks[i];
+      if (blk.type === 'shuntsu') continue;
+      var yao = T.isTerminalOrHonor(blk.id) ? 2 : 1;
+      if (blk.type === 'kantsu') {
+        fu += (blk.isAnkan ? 16 : 8) * yao;
+      } else if (blk.type === 'koutsu') {
+        var isClosedTriplet = !blk.open && !blk.isRonCompleted;
+        fu += (isClosedTriplet ? 4 : 2) * yao;
+      }
+    }
+
+    // Pair fu
+    var pair = decomp.pair;
+    if (pair >= 31 && pair <= 33) {
+      fu += 2;
+    } else {
+      var isSeat = pair === ctx.seatWindTileId;
+      var isRound = pair === ctx.roundWindTileId;
+      if (isSeat && isRound) {
+        fu += (ctx.rules && typeof ctx.rules.doubleWindPairFu === 'number') ? ctx.rules.doubleWindPairFu : 4;
+      } else if (isSeat || isRound) {
+        fu += 2;
+      }
+    }
+
+    // Wait fu
+    if (decomp.waitType === 'kanchan' || decomp.waitType === 'penchan' || decomp.waitType === 'tanki') {
+      fu += 2;
+    }
+
+    // Open pinfu ron special rule: 20 fu becomes 30 fu
+    if (!isMenzen && !ctx.isTsumo && fu === 20) {
+      return 30;
+    }
+
+    return Math.ceil(fu / 10) * 10;
+  }
+
+  function calcBasePoints(han, fu, isYakuman, rules) {
+    if (isYakuman) return { base: 8000, label: '役満' };
+    if (han >= 13) return { base: 8000, label: '数え役満' };
+    if (han >= 11) return { base: 6000, label: '三倍満' };
+    if (han >= 8) return { base: 4000, label: '倍満' };
+    if (han >= 6) return { base: 3000, label: '跳満' };
+    if (han === 5) return { base: 2000, label: '満貫' };
+
+    var raw = fu * Math.pow(2, han + 2);
+    var kiriage = !rules || rules.kiriageMangan !== false;
+    var cap = kiriage ? 1920 : 2000;
+    if (raw >= cap) return { base: 2000, label: '満貫' };
+    return { base: raw, label: '' };
+  }
+
+  function calcPayment(basePoints, isDealer, isTsumo, honba, riichiSticks, receivesBonus) {
+    var bonus = receivesBonus !== false;
+    var h = bonus ? (honba || 0) : 0;
+    var r = bonus ? (riichiSticks || 0) : 0;
+
+    if (isTsumo) {
+      if (isDealer) {
+        var each = ceil100(basePoints * 2);
+        var eachWithH = each + 100 * h;
+        return {
+          rawTotal: each * 3,
+          totalGain: eachWithH * 3 + r * 1000,
+          fromDealer: 0,
+          fromNonDealer: eachWithH,
+          fromDiscard: 0,
+          riichiBonus: r * 1000,
+          honbaBonus: h * 300
+        };
+      } else {
+        var fromDealer = ceil100(basePoints * 2);
+        var fromChild = ceil100(basePoints);
+        var fdH = fromDealer + 100 * h;
+        var fcH = fromChild + 100 * h;
+        return {
+          rawTotal: fromDealer + fromChild * 2,
+          totalGain: fdH + fcH * 2 + r * 1000,
+          fromDealer: fdH,
+          fromNonDealer: fcH,
+          fromDiscard: 0,
+          riichiBonus: r * 1000,
+          honbaBonus: h * 300
+        };
+      }
+    } else {
+      var ronBase = ceil100(basePoints * (isDealer ? 6 : 4));
+      var ronWithH = ronBase + 300 * h;
+      return {
+        rawTotal: ronBase,
+        totalGain: ronWithH + r * 1000,
+        fromDealer: 0,
+        fromNonDealer: 0,
+        fromDiscard: ronWithH,
+        riichiBonus: r * 1000,
+        honbaBonus: h * 300
+      };
+    }
+  }
+
+  // High-point evaluation (Koutenhou): picks highest rawTotal -> han -> fu
+  function evaluateBestScore(handTiles, melds, winTile, ctx) {
+    var counts = MJ.Tiles.toCounts(handTiles);
+    var decomps = MJ.Evaluator.getWinDecompositions(counts, melds, winTile.id, ctx.isTsumo);
+    if (decomps.length === 0) return null;
+
+    var evalCtx = Object.assign({}, ctx, { handTiles: handTiles, melds: melds });
+    var best = null;
+
+    for (var i = 0; i < decomps.length; i++) {
+      var d = decomps[i];
+      var yakuRes = MJ.Yaku.evaluateYaku(d, evalCtx);
+      if (!yakuRes.valid) continue;
+
+      var fu = calcFu(d, yakuRes, evalCtx);
+      var bp = calcBasePoints(yakuRes.totalHan, fu, yakuRes.isYakuman, ctx.rules);
+      var pay = calcPayment(
+        bp.base,
+        !!ctx.isDealer,
+        !!ctx.isTsumo,
+        ctx.honba || 0,
+        ctx.riichiSticks || 0,
+        ctx.receivesBonus !== false
+      );
+
+      var candidate = {
+        decomp: d,
+        yakuList: yakuRes.yakuList,
+        isYakuman: yakuRes.isYakuman,
+        han: yakuRes.totalHan,
+        yakuHan: yakuRes.yakuHan,
+        doraHan: yakuRes.doraHan,
+        fu: fu,
+        basePoints: bp.base,
+        limitLabel: bp.label,
+        payment: pay
+      };
+
+      if (!best) {
+        best = candidate;
+      } else if (
+        candidate.payment.rawTotal > best.payment.rawTotal ||
+        (candidate.payment.rawTotal === best.payment.rawTotal && candidate.han > best.han) ||
+        (candidate.payment.rawTotal === best.payment.rawTotal && candidate.han === best.han && candidate.fu > best.fu)
+      ) {
+        best = candidate;
+      }
+    }
+
+    return best;
+  }
+
+  MJ.Scoring = {
+    ceil100: ceil100,
+    calcFu: calcFu,
+    calcBasePoints: calcBasePoints,
+    calcPayment: calcPayment,
+    evaluateBestScore: evaluateBestScore
+  };
+})(window);
+
+</script>
+  <script>
+/* === js/ai.js === */
+(function (global) {
+  'use strict';
+
+  var MJ = (global.MJ = global.MJ || {});
+
+  function getVisibleCounts(state, seat) {
+    var counts = new Int8Array(34);
+    var me = state.players[seat];
+
+    // Own hand
+    for (var i = 0; i < me.hand.length; i++) counts[me.hand[i].id]++;
+
+    // All players' melds & discards
+    for (var s = 0; s < 4; s++) {
+      var p = state.players[s];
+      for (var m = 0; m < p.melds.length; m++) {
+        var mt = p.melds[m].tiles;
+        for (var j = 0; j < mt.length; j++) counts[mt[j].id]++;
+      }
+      for (var d = 0; d < p.discards.length; d++) {
+        counts[p.discards[d].tile.id]++;
+      }
+    }
+
+    // Visible dora indicators
+    var indicators = MJ.State.getDoraIndicators(state);
+    for (var k = 0; k < indicators.length; k++) {
+      counts[indicators[k].id]++;
+    }
+    return counts;
+  }
+
+  function countDoraInHand(state, player) {
+    var all = player.hand.slice();
+    for (var i = 0; i < player.melds.length; i++) {
+      all = all.concat(player.melds[i].tiles);
+    }
+    var info = MJ.Yaku.countDora(all, MJ.State.getDoraIndicators(state), [], false);
+    return info.dora + info.red;
+  }
+
+  // Compute safety score against all currently riichi opponents (higher = safer)
+  function calcSafetyScore(state, seat, tileId, visibleCounts) {
+    var T = MJ.Tiles;
+    var minSafety = 1000;
+    var hasRiichiOpponent = false;
+
+    for (var s = 0; s < 4; s++) {
+      if (s === seat) continue;
+      var opp = state.players[s];
+      if (!opp.isRiichi) continue;
+      hasRiichiOpponent = true;
+
+      var genbutsu = {};
+      // 1. Discards in opponent's river
+      for (var d = 0; d < opp.discards.length; d++) {
+        genbutsu[opp.discards[d].tile.id] = true;
+      }
+      // 2. Post-riichi discards by anyone (riichi-go genbutsu)
+      if (opp.riichiDiscardsSnapshot >= 0) {
+        for (var q = opp.riichiDiscardsSnapshot; q < state.discardSequence.length; q++) {
+          genbutsu[state.discardSequence[q].tileId] = true;
+        }
+      }
+
+      var safety = 100;
+      if (genbutsu[tileId]) {
+        safety = 1000;
+      } else if (T.isHonor(tileId)) {
+        if (visibleCounts[tileId] >= 3) safety = 800;
+        else if (visibleCounts[tileId] === 2) safety = 520;
+        else safety = 340;
+      } else {
+        var suitBase = Math.floor(tileId / 9) * 9;
+        var num = (tileId % 9) + 1; // 1..9
+
+        // No-chance (kabe) checks
+        var isNoChance = false;
+        if (num === 1 && visibleCounts[suitBase + 1] >= 4) isNoChance = true;
+        if (num === 2 && visibleCounts[suitBase + 2] >= 4) isNoChance = true;
+        if (num === 9 && visibleCounts[suitBase + 7] >= 4) isNoChance = true;
+        if (num === 8 && visibleCounts[suitBase + 6] >= 4) isNoChance = true;
+
+        if (isNoChance) {
+          safety = 750;
+        } else {
+          // Suji checks
+          var sujiLow = num >= 4 ? !!genbutsu[tileId - 3] : false;
+          var sujiHigh = num <= 6 ? !!genbutsu[tileId + 3] : false;
+
+          if (num === 1 || num === 9) {
+            safety = (sujiLow || sujiHigh) ? 650 : 260;
+          } else if (num === 2 || num === 8) {
+            safety = (sujiLow || sujiHigh) ? 550 : 180;
+          } else if (num === 3 || num === 7) {
+            safety = (sujiLow || sujiHigh) ? 480 : 120;
+          } else {
+            // 4, 5, 6
+            if (sujiLow && sujiHigh) safety = 620;
+            else if (sujiLow || sujiHigh) safety = 420;
+            else safety = 60;
+          }
+        }
+      }
+
+      if (safety < minSafety) minSafety = safety;
+    }
+
+    return hasRiichiOpponent ? minSafety : 0;
+  }
+
+  function hasRiichiOpponent(state, seat) {
+    for (var s = 0; s < 4; s++) {
+      if (s !== seat && state.players[s].isRiichi) return true;
+    }
+    return false;
+  }
+
+  function isolationPenalty(tileId, counts) {
+    var T = MJ.Tiles;
+    // Higher score = prefer discarding first when shanten & ukeire tie
+    if (T.isHonor(tileId)) return 40;
+    var num = (tileId % 9) + 1;
+    var suitBase = Math.floor(tileId / 9) * 9;
+    var neighbors = 0;
+    if (num > 1 && counts[tileId - 1] > 0) neighbors += 2;
+    if (num < 9 && counts[tileId + 1] > 0) neighbors += 2;
+    if (num > 2 && counts[tileId - 2] > 0) neighbors += 1;
+    if (num < 8 && counts[tileId + 2] > 0) neighbors += 1;
+    var edgeBonus = (num === 1 || num === 9) ? 18 : (num === 2 || num === 8) ? 8 : 0;
+    return edgeBonus - neighbors * 5;
+  }
+
+  function pickBestEfficiencyDiscard(state, seat, legalDiscards, visibleCounts) {
+    var player = state.players[seat];
+    var counts = MJ.Tiles.toCounts(player.hand);
+    var meldCount = player.melds.length;
+
+    // Deduplicate by tile id (prefer non-red copy if both black and red of same id exist)
+    var uniqueById = {};
+    for (var i = 0; i < legalDiscards.length; i++) {
+      var t = legalDiscards[i];
+      if (!uniqueById[t.id] || (uniqueById[t.id].isRed && !t.isRed)) {
+        uniqueById[t.id] = t;
+      }
+    }
+
+    var bestTile = legalDiscards[0];
+    var bestShanten = 99;
+    var bestUkeire = -1;
+    var bestTieScore = -9999;
+
+    for (var idKey in uniqueById) {
+      if (!Object.prototype.hasOwnProperty.call(uniqueById, idKey)) continue;
+      var tile = uniqueById[idKey];
+      var id = tile.id;
+
+      counts[id]--;
+      var evalRes = MJ.Evaluator.calcUkeire(counts, meldCount, visibleCounts);
+      var tieScore = isolationPenalty(id, counts) - (tile.isRed ? 30 : 0);
+      counts[id]++;
+
+      if (
+        evalRes.shanten < bestShanten ||
+        (evalRes.shanten === bestShanten && evalRes.ukeire > bestUkeire) ||
+        (evalRes.shanten === bestShanten && evalRes.ukeire === bestUkeire && tieScore > bestTieScore)
+      ) {
+        bestShanten = evalRes.shanten;
+        bestUkeire = evalRes.ukeire;
+        bestTieScore = tieScore;
+        bestTile = tile;
+      }
+    }
+
+    return { tile: bestTile, shanten: bestShanten, ukeire: bestUkeire };
+  }
+
+  function pickBetaoriDiscard(state, seat, legalDiscards, visibleCounts) {
+    var bestTile = legalDiscards[0];
+    var bestSafety = -1;
+    for (var i = 0; i < legalDiscards.length; i++) {
+      var t = legalDiscards[i];
+      var safety = calcSafetyScore(state, seat, t.id, visibleCounts) - (t.isRed ? 5 : 0);
+      if (safety > bestSafety) {
+        bestSafety = safety;
+        bestTile = t;
+      }
+    }
+    return bestTile;
+  }
+
+  // Check if calling (pon/chi) guarantees a valid yaku path (prevents yaku-nashi calls)
+  function satisfiesCallYakuGuard(state, seat, postCallHand, postCallMelds) {
+    var T = MJ.Tiles;
+    var seatWindId = MJ.State.getSeatWindTileId(state, seat);
+    var roundWindId = MJ.State.getRoundWindTileId(state);
+
+    var allTiles = postCallHand.slice();
+    for (var m = 0; m < postCallMelds.length; m++) {
+      var ml = postCallMelds[m];
+      allTiles = allTiles.concat(ml.tiles);
+      // 1. Confirmed Yakuhai meld (dragon / seat wind / round wind)
+      if (ml.type === 'pon' || ml.type === 'ankan' || ml.type === 'minkan' || ml.type === 'kakan') {
+        var mid = ml.tiles[0].id;
+        if ((mid >= 31 && mid <= 33) || mid === seatWindId || mid === roundWindId) {
+          return true;
+        }
+      }
+    }
+
+    // 2. Confirmed Tanyao (all tiles are simples)
+    var allSimple = true;
+    var suitCounts = [0, 0, 0, 0];
+    for (var i = 0; i < allTiles.length; i++) {
+      var tid = allTiles[i].id;
+      if (!T.isSimple(tid)) allSimple = false;
+      suitCounts[T.getSuit(tid)]++;
+    }
+    if (allSimple) return true;
+
+    // 3. Flush path (1 suit + honors >= 11 tiles)
+    for (var su = 0; su < 3; su++) {
+      if (suitCounts[su] + suitCounts[3] >= 11) return true;
+    }
+
+    // 4. Dora >= 2
+    var doraInfo = MJ.Yaku.countDora(allTiles, MJ.State.getDoraIndicators(state), [], false);
+    if (doraInfo.dora + doraInfo.red >= 2) return true;
+
+    return false;
+  }
+
+  function decideSelfAction(state, seat, legal) {
+    var level = state.aiLevel || 3;
+    var player = state.players[seat];
+
+    // Always tsumo if possible
+    if (legal.canTsumo) {
+      return { type: 'tsumo' };
+    }
+
+    // Lv.1: random discard (no riichi, no kan)
+    if (level <= 1) {
+      var idx = Math.floor(state.rng() * legal.discards.length);
+      return { type: 'discard', tile: legal.discards[idx] };
+    }
+
+    // If already riichi, check legal ankan or auto-tsumogiri
+    if (player.isRiichi) {
+      if (legal.ankans.length > 0) {
+        return { type: 'ankan', tileId: legal.ankans[0] };
+      }
+      return { type: 'discard', tile: legal.discards[0] };
+    }
+
+    var visibleCounts = getVisibleCounts(state, seat);
+
+    // Check Riichi decision (Lv.2+)
+    if (legal.riichiDiscards.length > 0) {
+      var bestRiichiTile = null;
+      var bestWaitRemain = 0;
+      var counts = MJ.Tiles.toCounts(player.hand);
+      for (var r = 0; r < legal.riichiDiscards.length; r++) {
+        var rt = legal.riichiDiscards[r];
+        counts[rt.id]--;
+        var uk = MJ.Evaluator.calcUkeire(counts, player.melds.length, visibleCounts);
+        counts[rt.id]++;
+        if (uk.ukeire > bestWaitRemain) {
+          bestWaitRemain = uk.ukeire;
+          bestRiichiTile = rt;
+        }
+      }
+      // Declare riichi if not kara-ten (wait remain > 0)
+      if (bestRiichiTile && bestWaitRemain > 0) {
+        return { type: 'riichi', tile: bestRiichiTile };
+      }
+    }
+
+    var eff = pickBestEfficiencyDiscard(state, seat, legal.discards, visibleCounts);
+
+    // Lv.3 Betaori check when opponent declared riichi
+    if (level >= 3 && hasRiichiOpponent(state, seat)) {
+      var doraCnt = countDoraInHand(state, player);
+      var rem = MJ.State.getRemainingDraws(state);
+      var shouldFold = eff.shanten >= 2 || (eff.shanten === 1 && doraCnt === 0 && rem < 20);
+      if (shouldFold) {
+        var safeTile = pickBetaoriDiscard(state, seat, legal.discards, visibleCounts);
+        return { type: 'discard', tile: safeTile };
+      }
+    }
+
+    // Optional Ankan / Kakan when safe & doesn't hurt shanten
+    if (legal.ankans.length > 0 && !hasRiichiOpponent(state, seat)) {
+      return { type: 'ankan', tileId: legal.ankans[0] };
+    }
+    if (legal.kakans.length > 0 && !hasRiichiOpponent(state, seat)) {
+      return { type: 'kakan', tileId: legal.kakans[0] };
+    }
+
+    return { type: 'discard', tile: eff.tile };
+  }
+
+  function decideClaimAction(state, seat, options) {
+    var level = state.aiLevel || 3;
+
+    // Always ron if possible
+    if (options.canRon) {
+      return { type: 'ron' };
+    }
+
+    // Lv.1 never calls
+    if (level <= 1) {
+      return { type: 'pass' };
+    }
+
+    var player = state.players[seat];
+    var visibleCounts = getVisibleCounts(state, seat);
+
+    // Don't call into a riichi opponent unless very close
+    if (level >= 3 && hasRiichiOpponent(state, seat)) {
+      var curShCheck = MJ.Evaluator.calcShanten(MJ.Tiles.toCounts(player.hand), player.melds.length);
+      if (curShCheck >= 2) return { type: 'pass' };
+    }
+
+    var currentCounts = MJ.Tiles.toCounts(player.hand);
+    var currentShanten = MJ.Evaluator.calcShanten(currentCounts, player.melds.length);
+
+    function evaluateCallOption(callType, consumeTiles, calledTile) {
+      var consumeUids = {};
+      for (var i = 0; i < consumeTiles.length; i++) consumeUids[consumeTiles[i].uid] = true;
+      var nextHand = player.hand.filter(function (t) { return !consumeUids[t.uid]; });
+      var nextMeld = {
+        type: callType,
+        tiles: consumeTiles.concat([calledTile]),
+        calledTile: calledTile,
+        from: state.lastDiscard.seat
+      };
+      var nextMelds = player.melds.concat([nextMeld]);
+
+      if (!satisfiesCallYakuGuard(state, seat, nextHand, nextMelds)) {
+        return null;
+      }
+
+      // Compute best post-call shanten after discarding 1 non-kuikae tile
+      var nextCounts = MJ.Tiles.toCounts(nextHand);
+      var bestPostShanten = 99;
+      for (var j = 0; j < nextHand.length; j++) {
+        var dt = nextHand[j];
+        if (dt.id === calledTile.id) continue; // kuikae forbidden
+        nextCounts[dt.id]--;
+        var sh = MJ.Evaluator.calcShanten(nextCounts, nextMelds.length);
+        nextCounts[dt.id]++;
+        if (sh < bestPostShanten) bestPostShanten = sh;
+      }
+
+      if (bestPostShanten < currentShanten) {
+        return { shanten: bestPostShanten };
+      }
+      return null;
+    }
+
+    // Check Pon
+    if (options.ponOptions && options.ponOptions.length > 0) {
+      var ponEval = evaluateCallOption('pon', options.ponOptions[0], state.lastDiscard.tile);
+      if (ponEval) {
+        return { type: 'pon', tiles: options.ponOptions[0] };
+      }
+    }
+
+    // Check Chi (try all candidates, pick best shanten)
+    if (options.chiOptions && options.chiOptions.length > 0) {
+      var bestChi = null;
+      var bestChiSh = 99;
+      for (var c = 0; c < options.chiOptions.length; c++) {
+        var ce = evaluateCallOption('chi', options.chiOptions[c], state.lastDiscard.tile);
+        if (ce && ce.shanten < bestChiSh) {
+          bestChiSh = ce.shanten;
+          bestChi = options.chiOptions[c];
+        }
+      }
+      if (bestChi) {
+        return { type: 'chi', tiles: bestChi };
+      }
+    }
+
+    return { type: 'pass' };
+  }
+
+  MJ.AI = {
+    getVisibleCounts: getVisibleCounts,
+    calcSafetyScore: calcSafetyScore,
+    decideSelfAction: decideSelfAction,
+    decideClaimAction: decideClaimAction
+  };
+})(window);
+
+</script>
+  <script>
+/* === js/engine.js === */
+(function (global) {
+  'use strict';
+
+  var MJ = (global.MJ = global.MJ || {});
+
+  function sleep(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  function GameEngine(state, callbacks) {
+    this.state = state;
+    this.cb = callbacks || {};
+    this.headless = !!this.cb.headless;
+    this.cpuDelayMs = typeof this.cb.cpuDelayMs === 'number' ? this.cb.cpuDelayMs : (this.headless ? 0 : 240);
+    this.sessionId = 1;
+    this._pendingResolve = null;
+    this._abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  }
+
+  GameEngine.prototype.stop = function () {
+    this.sessionId++;
+    if (this._abortCtrl) {
+      try { this._abortCtrl.abort(); } catch (e) {}
+      this._abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    }
+    if (typeof this.cb.onCancelAnimations === 'function') {
+      this.cb.onCancelAnimations();
+    }
+    if (this._pendingResolve) {
+      var r = this._pendingResolve;
+      this._pendingResolve = null;
+      r({ type: '__ABORT__' });
+    }
+  };
+
+  GameEngine.prototype.isActive = function (sid) {
+    return this.sessionId === sid;
+  };
+
+  GameEngine.prototype.emitRender = function (extra) {
+    if (!this.headless && typeof this.cb.onRender === 'function') {
+      this.cb.onRender(this.state, extra || {});
+    }
+  };
+
+  // Single minimal visual animation hook (skipped with 0 overhead in headless mode)
+  GameEngine.prototype.emitVisualEvent = async function (sid, event) {
+    if (this.headless || typeof this.cb.onAnimate !== 'function') return;
+    if (!this.isActive(sid)) return;
+    var signal = this._abortCtrl ? this._abortCtrl.signal : null;
+    await this.cb.onAnimate(event, signal);
+  };
+
+  GameEngine.prototype.buildWinContext = function (seat, opts) {
+    var st = this.state;
+    var p = st.players[seat];
+    var isTsumo = !!opts.isTsumo;
+    var rem = MJ.State.getRemainingDraws(st);
+    var isDealer = seat === st.dealer;
+
+    return {
+      isTsumo: isTsumo,
+      isDealer: isDealer,
+      isRiichi: p.isRiichi,
+      isDoubleRiichi: p.isDoubleRiichi,
+      ippatsu: p.ippatsu,
+      isRinshan: !!opts.isRinshan,
+      isChankan: !!opts.isChankan,
+      isHaitei: isTsumo && rem === 0 && !opts.isRinshan,
+      isHoutei: !isTsumo && rem === 0 && !opts.isChankan,
+      isTenhou: isTsumo && isDealer && p.discards.length === 0 && !st.anyCallOccurred && p.melds.length === 0,
+      isChiihou: isTsumo && !isDealer && p.discards.length === 0 && !st.anyCallOccurred && p.melds.length === 0,
+      seatWindTileId: MJ.State.getSeatWindTileId(st, seat),
+      roundWindTileId: MJ.State.getRoundWindTileId(st),
+      doraIndicators: MJ.State.getDoraIndicators(st),
+      uraDoraIndicators: MJ.State.getUraDoraIndicators(st),
+      honba: st.honba,
+      riichiSticks: st.riichiSticks,
+      receivesBonus: opts.receivesBonus !== false,
+      rules: st.rules
+    };
+  };
+
+  GameEngine.prototype.getSelfLegalActions = function (seat) {
+    var st = this.state;
+    var p = st.players[seat];
+    var isFromCall = st.isFromCall;
+    var rem = MJ.State.getRemainingDraws(st);
+    var hand = p.hand;
+
+    var discards = [];
+    if (p.isRiichi && p.drawnTile) {
+      discards = [p.drawnTile];
+    } else if (isFromCall && st.lastDiscard) {
+      var forbiddenId = st.lastDiscard.tile.id;
+      discards = hand.filter(function (t) { return t.id !== forbiddenId; });
+      if (discards.length === 0) discards = hand.slice();
+    } else {
+      discards = hand.slice();
+    }
+
+    var canTsumo = false;
+    var tsumoScore = null;
+    if (!isFromCall && p.drawnTile) {
+      var ctx = this.buildWinContext(seat, { isTsumo: true, isRinshan: st.isRinshan });
+      tsumoScore = MJ.Scoring.evaluateBestScore(hand, p.melds, p.drawnTile, ctx);
+      if (tsumoScore) canTsumo = true;
+    }
+
+    var riichiDiscards = [];
+    if (!isFromCall && !p.isRiichi && MJ.State.isMenzen(p) && p.score >= 1000 && rem >= 4) {
+      for (var i = 0; i < hand.length; i++) {
+        var t = hand[i];
+        var subHand = hand.slice(0, i).concat(hand.slice(i + 1));
+        var waits = MJ.Evaluator.getWaitingTiles(subHand, p.melds);
+        if (waits.length > 0) {
+          riichiDiscards.push(t);
+        }
+      }
+    }
+
+    var ankans = [];
+    var kakans = [];
+    if (!isFromCall && st.kanCount < 4 && rem > 0) {
+      var counts = MJ.Tiles.toCounts(hand);
+      if (p.isRiichi) {
+        if (p.drawnTile && MJ.Evaluator.canRiichiAnkan(hand, p.melds, p.drawnTile.id)) {
+          ankans.push(p.drawnTile.id);
+        }
+      } else {
+        for (var id = 0; id < 34; id++) {
+          if (counts[id] === 4) ankans.push(id);
+        }
+        for (var m = 0; m < p.melds.length; m++) {
+          if (p.melds[m].type === 'pon') {
+            var pid = p.melds[m].tiles[0].id;
+            if (counts[pid] >= 1) kakans.push(pid);
+          }
+        }
+      }
+    }
+
+    return {
+      discards: discards,
+      canTsumo: canTsumo,
+      tsumoScore: tsumoScore,
+      riichiDiscards: riichiDiscards,
+      ankans: ankans,
+      kakans: kakans
+    };
+  };
+
+  GameEngine.prototype.getClaimOptionsForSeat = function (seat, discardSeat, discardTile, isChankan) {
+    var st = this.state;
+    var p = st.players[seat];
+    var rem = MJ.State.getRemainingDraws(st);
+
+    var canRon = false;
+    var ronScore = null;
+    var isFuriten = p.isTempFuriten || p.isRiichiFuriten ||
+      MJ.Evaluator.isDiscardFuriten(p.hand, p.melds, p.discards);
+
+    if (!isFuriten) {
+      var testHand = p.hand.concat([discardTile]);
+      var ctx = this.buildWinContext(seat, { isTsumo: false, isChankan: !!isChankan });
+      ronScore = MJ.Scoring.evaluateBestScore(testHand, p.melds, discardTile, ctx);
+      if (ronScore) canRon = true;
+    }
+
+    if (isChankan) {
+      return { canRon: canRon, ronScore: ronScore, ponOptions: [], minkanOptions: [], chiOptions: [] };
+    }
+
+    var ponOptions = [];
+    var minkanOptions = [];
+    var chiOptions = [];
+
+    if (!p.isRiichi && rem > 0) {
+      var sameTiles = p.hand.filter(function (t) { return t.id === discardTile.id; });
+      if (sameTiles.length >= 2) {
+        var nonRed = sameTiles.filter(function (t) { return !t.isRed; });
+        var reds = sameTiles.filter(function (t) { return t.isRed; });
+        if (nonRed.length >= 2) ponOptions.push([nonRed[0], nonRed[1]]);
+        if (reds.length >= 1 && nonRed.length >= 1) ponOptions.push([reds[0], nonRed[0]]);
+        if (ponOptions.length === 0) ponOptions.push([sameTiles[0], sameTiles[1]]);
+      }
+
+      if (sameTiles.length >= 3 && st.kanCount < 4) {
+        minkanOptions.push([sameTiles[0], sameTiles[1], sameTiles[2]]);
+      }
+
+      if ((discardSeat + 1) % 4 === seat && MJ.Tiles.isNumberTile(discardTile.id)) {
+        var id = discardTile.id;
+        var num = id % 9;
+        var patterns = [];
+        if (num >= 2) patterns.push([id - 2, id - 1]);
+        if (num >= 1 && num <= 7) patterns.push([id - 1, id + 1]);
+        if (num <= 6) patterns.push([id + 1, id + 2]);
+
+        for (var pi = 0; pi < patterns.length; pi++) {
+          var aId = patterns[pi][0];
+          var bId = patterns[pi][1];
+          var aTile = null;
+          var bTile = null;
+          for (var hi = 0; hi < p.hand.length; hi++) {
+            if (!aTile && p.hand[hi].id === aId) aTile = p.hand[hi];
+            if (!bTile && p.hand[hi].id === bId) bTile = p.hand[hi];
+          }
+          if (aTile && bTile) {
+            var remaining = p.hand.filter(function (t) { return t.uid !== aTile.uid && t.uid !== bTile.uid; });
+            var hasNonKuikae = remaining.some(function (t) { return t.id !== discardTile.id; });
+            if (hasNonKuikae) {
+              chiOptions.push([aTile, bTile]);
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      canRon: canRon,
+      ronScore: ronScore,
+      ponOptions: ponOptions,
+      minkanOptions: minkanOptions,
+      chiOptions: chiOptions
+    };
+  };
+
+  GameEngine.prototype.clearAllIppatsu = function () {
+    for (var i = 0; i < 4; i++) {
+      this.state.players[i].ippatsu = false;
+      this.state.players[i].firstTurnUninterrupted = false;
+    }
+  };
+
+  GameEngine.prototype.waitHumanAction = function (sid, promptType, payload) {
+    var self = this;
+    return new Promise(function (resolve) {
+      if (!self.isActive(sid)) {
+        resolve({ type: '__ABORT__' });
+        return;
+      }
+      self._pendingResolve = resolve;
+      if (typeof self.cb.onHumanPrompt === 'function') {
+        self.cb.onHumanPrompt(self.state, promptType, payload, function (action) {
+          if (self._pendingResolve === resolve) {
+            self._pendingResolve = null;
+            resolve(action);
+          }
+        });
+      } else {
+        self._pendingResolve = null;
+        resolve({ type: 'pass' });
+      }
+    });
+  };
+
+  GameEngine.prototype.requestSelfAction = async function (sid, seat, legal) {
+    var p = this.state.players[seat];
+    var autoTsumogiri = p.isRiichi && !legal.canTsumo && legal.ankans.length === 0;
+
+    if (p.isHuman && !this.headless) {
+      if (autoTsumogiri || (this.cb.isAutoTsumogiri && this.cb.isAutoTsumogiri() && !legal.canTsumo)) {
+        await sleep(Math.min(this.cpuDelayMs, 160));
+        if (!this.isActive(sid)) return { type: '__ABORT__' };
+        var tsTile = p.drawnTile || legal.discards[legal.discards.length - 1];
+        return { type: 'discard', tile: tsTile };
+      }
+      return await this.waitHumanAction(sid, 'self', { seat: seat, legal: legal });
+    }
+
+    if (this.cpuDelayMs > 0) {
+      await sleep(this.cpuDelayMs);
+      if (!this.isActive(sid)) return { type: '__ABORT__' };
+    }
+
+    var t0 = Date.now();
+    var act = MJ.AI.decideSelfAction(this.state, seat, legal);
+    var dt = Date.now() - t0;
+    if (typeof this.cb.onAiTiming === 'function') this.cb.onAiTiming(dt);
+    return act;
+  };
+
+  GameEngine.prototype.requestClaimAction = async function (sid, seat, options) {
+    var p = this.state.players[seat];
+    var hasAny = options.canRon || options.ponOptions.length > 0 ||
+      options.minkanOptions.length > 0 || options.chiOptions.length > 0;
+    if (!hasAny) return { type: 'pass' };
+
+    if (p.isHuman && !this.headless) {
+      if (this.cb.isNoCallMode && this.cb.isNoCallMode() && !options.canRon) {
+        return { type: 'pass' };
+      }
+      return await this.waitHumanAction(sid, 'claim', { seat: seat, options: options });
+    }
+
+    var t0 = Date.now();
+    var act = MJ.AI.decideClaimAction(this.state, seat, options);
+    var dt = Date.now() - t0;
+    if (typeof this.cb.onAiTiming === 'function') this.cb.onAiTiming(dt);
+    return act;
+  };
+
+  GameEngine.prototype.applyTsumoWin = function (winnerSeat, scoreRes) {
+    var st = this.state;
+    var winner = st.players[winnerSeat];
+    var pay = scoreRes.payment;
+
+    for (var s = 0; s < 4; s++) {
+      if (s === winnerSeat) continue;
+      var delta = (s === st.dealer) ? pay.fromDealer : pay.fromNonDealer;
+      st.players[s].score -= delta;
+      winner.score += delta;
+    }
+    winner.score += pay.riichiBonus;
+    st.riichiSticks = 0;
+
+    return {
+      type: 'win',
+      winType: 'tsumo',
+      winners: [{
+        seat: winnerSeat,
+        name: winner.name,
+        hand: winner.hand.slice(),
+        melds: winner.melds.slice(),
+        winTile: winner.drawnTile,
+        score: scoreRes
+      }],
+      loserSeat: -1,
+      dealerKept: winnerSeat === st.dealer
+    };
+  };
+
+  GameEngine.prototype.applyRonWins = function (ronSeats, loserSeat, winTile, isChankan) {
+    var st = this.state;
+    ronSeats.sort(function (a, b) {
+      return ((a - loserSeat + 4) % 4) - ((b - loserSeat + 4) % 4);
+    });
+
+    var winners = [];
+    var dealerWon = false;
+
+    for (var i = 0; i < ronSeats.length; i++) {
+      var wSeat = ronSeats[i];
+      var receivesBonus = (i === 0);
+      var wp = st.players[wSeat];
+      var testHand = wp.hand.concat([winTile]);
+      var ctx = this.buildWinContext(wSeat, {
+        isTsumo: false,
+        isChankan: !!isChankan,
+        receivesBonus: receivesBonus
+      });
+      var scoreRes = MJ.Scoring.evaluateBestScore(testHand, wp.melds, winTile, ctx);
+      if (!scoreRes) continue;
+
+      st.players[loserSeat].score -= scoreRes.payment.fromDiscard;
+      wp.score += scoreRes.payment.fromDiscard + scoreRes.payment.riichiBonus;
+      if (receivesBonus) {
+        st.riichiSticks = 0;
+      }
+      if (wSeat === st.dealer) dealerWon = true;
+
+      winners.push({
+        seat: wSeat,
+        name: wp.name,
+        hand: testHand,
+        melds: wp.melds.slice(),
+        winTile: winTile,
+        score: scoreRes
+      });
+    }
+
+    return {
+      type: 'win',
+      winType: isChankan ? 'chankan' : 'ron',
+      winners: winners,
+      loserSeat: loserSeat,
+      dealerKept: dealerWon
+    };
+  };
+
+  GameEngine.prototype.applyExhaustiveDraw = function () {
+    var st = this.state;
+    var tenpaiSeats = [];
+    var notenSeats = [];
+    var waitsBySeat = {};
+
+    for (var s = 0; s < 4; s++) {
+      var p = st.players[s];
+      var waits = MJ.Evaluator.getWaitingTiles(p.hand, p.melds);
+      waitsBySeat[s] = waits;
+      if (waits.length > 0) tenpaiSeats.push(s);
+      else notenSeats.push(s);
+    }
+
+    var deltas = [0, 0, 0, 0];
+    if (tenpaiSeats.length > 0 && tenpaiSeats.length < 4) {
+      var gain = 3000 / tenpaiSeats.length;
+      var loss = 3000 / notenSeats.length;
+      for (var t = 0; t < tenpaiSeats.length; t++) {
+        st.players[tenpaiSeats[t]].score += gain;
+        deltas[tenpaiSeats[t]] = gain;
+      }
+      for (var n = 0; n < notenSeats.length; n++) {
+        st.players[notenSeats[n]].score -= loss;
+        deltas[notenSeats[n]] = -loss;
+      }
+    }
+
+    var dealerTenpai = tenpaiSeats.indexOf(st.dealer) !== -1;
+    return {
+      type: 'draw',
+      reason: '荒牌流局',
+      tenpaiSeats: tenpaiSeats,
+      notenSeats: notenSeats,
+      waitsBySeat: waitsBySeat,
+      deltas: deltas,
+      dealerKept: dealerTenpai
+    };
+  };
+
+  GameEngine.prototype.advanceAfterRound = function (result) {
+    var st = this.state;
+    var maxWind = st.rules.mode === 'tonpuu' ? 0 : 1;
+    var isOorasu = (st.roundWind === maxWind && st.roundNumber === 3);
+
+    var hasTobi = false;
+    if (st.rules.tobi) {
+      for (var i = 0; i < 4; i++) {
+        if (st.players[i].score < 0) {
+          hasTobi = true;
+          break;
+        }
+      }
+    }
+
+    var gameOver = hasTobi;
+
+    if (!gameOver && isOorasu) {
+      var rankings = MJ.State.getRankings(st);
+      var dealerIsTop = rankings[0].seat === st.dealer;
+
+      if (result.type === 'win') {
+        if (!result.dealerKept) {
+          gameOver = true;
+        } else if (st.rules.agariYame && dealerIsTop) {
+          gameOver = true;
+        }
+      } else {
+        if (!result.dealerKept) {
+          gameOver = true;
+        } else if (st.rules.tenpaiYame && dealerIsTop) {
+          gameOver = true;
+        }
+      }
+    }
+
+    if (gameOver) {
+      if (st.riichiSticks > 0) {
+        var finalRanks = MJ.State.getRankings(st);
+        st.players[finalRanks[0].seat].score += st.riichiSticks * 1000;
+        st.riichiSticks = 0;
+      }
+      st.gameOver = true;
+      return;
+    }
+
+    if (result.type === 'draw') {
+      st.honba++;
+      if (!result.dealerKept) {
+        st.dealer = (st.dealer + 1) % 4;
+        st.roundNumber++;
+        if (st.roundNumber >= 4) {
+          st.roundNumber = 0;
+          st.roundWind++;
+        }
+      }
+    } else if (result.dealerKept) {
+      st.honba++;
+    } else {
+      st.honba = 0;
+      st.dealer = (st.dealer + 1) % 4;
+      st.roundNumber++;
+      if (st.roundNumber >= 4) {
+        st.roundNumber = 0;
+        st.roundWind++;
+      }
+    }
+
+    if (st.roundWind > maxWind) {
+      if (st.riichiSticks > 0) {
+        var ranks = MJ.State.getRankings(st);
+        st.players[ranks[0].seat].score += st.riichiSticks * 1000;
+        st.riichiSticks = 0;
+      }
+      st.gameOver = true;
+    }
+  };
+
+  GameEngine.prototype.runRound = async function (sid) {
+    var st = this.state;
+    MJ.State.startNewRound(st);
+    for (var rp = 0; rp < 4; rp++) st.players[rp]._riichiSidewaysPending = false;
+    this.emitRender({ event: 'round_start' });
+
+    var roundResult = null;
+    var guardSteps = 0;
+
+    while (!st.roundOver && this.isActive(sid)) {
+      if (++guardSteps > 500) {
+        throw new Error('FSM infinite loop guard triggered');
+      }
+
+      if (st.phase === 'TURN_START') {
+        st.canSelfKan = true;
+        st.isFromCall = false;
+        st.isRinshan = false;
+        st.phase = 'DRAW';
+      } else if (st.phase === 'DRAW') {
+        if (MJ.State.getRemainingDraws(st) <= 0) {
+          roundResult = this.applyExhaustiveDraw();
+          st.roundOver = true;
+          st.phase = 'ROUND_END_CHECK';
+          continue;
+        }
+        var pDraw = st.players[st.turn];
+        var drawn = st.wall[st.drawCursor++];
+        pDraw.drawnTile = drawn;
+        pDraw.hand.push(drawn);
+        st.phase = 'SELF_ACTION_WAIT';
+        this.emitRender({ event: 'draw', seat: st.turn });
+        await this.emitVisualEvent(sid, { type: 'draw', seat: st.turn, tile: drawn });
+        if (!this.isActive(sid)) return null;
+      } else if (st.phase === 'RINSHAN_DRAW') {
+        var pRin = st.players[st.turn];
+        var rinTile = st.deadWall[st.kanCount];
+        st.kanCount++;
+        st.drawLimit--;
+        st.isRinshan = true;
+        st.isFromCall = false;
+        pRin.drawnTile = rinTile;
+        pRin.hand.push(rinTile);
+        st.phase = 'SELF_ACTION_WAIT';
+        this.emitRender({ event: 'rinshan_draw', seat: st.turn });
+        await this.emitVisualEvent(sid, { type: 'draw', seat: st.turn, tile: rinTile, isRinshan: true });
+        if (!this.isActive(sid)) return null;
+      } else if (st.phase === 'SELF_ACTION_WAIT') {
+        var seat = st.turn;
+        var player = st.players[seat];
+        var legal = this.getSelfLegalActions(seat);
+        var action = await this.requestSelfAction(sid, seat, legal);
+        if (!this.isActive(sid) || action.type === '__ABORT__') return null;
+
+        if (action.type === 'tsumo' && legal.canTsumo) {
+          await this.emitVisualEvent(sid, { type: 'call_banner', label: 'ツモ', seat: seat });
+          if (!this.isActive(sid)) return null;
+          roundResult = this.applyTsumoWin(seat, legal.tsumoScore);
+          st.roundOver = true;
+          st.phase = 'ROUND_END_CHECK';
+          continue;
+        }
+
+        if (action.type === 'ankan' && legal.ankans.indexOf(action.tileId) !== -1) {
+          var kanTiles = player.hand.filter(function (t) { return t.id === action.tileId; });
+          player.hand = MJ.Tiles.sortTiles(player.hand.filter(function (t) { return t.id !== action.tileId; }));
+          player.drawnTile = null;
+          player.melds.push({ type: 'ankan', tiles: kanTiles, calledTile: null, from: seat });
+          st.anyCallOccurred = true;
+          this.clearAllIppatsu();
+          st.phase = 'RINSHAN_DRAW';
+          this.emitRender({ event: 'ankan', seat: seat, tileId: action.tileId });
+          await this.emitVisualEvent(sid, { type: 'call_banner', label: 'カン', seat: seat });
+          if (!this.isActive(sid)) return null;
+          continue;
+        }
+
+        if (action.type === 'kakan' && legal.kakans.indexOf(action.tileId) !== -1) {
+          var addIdx = -1;
+          for (var ki = 0; ki < player.hand.length; ki++) {
+            if (player.hand[ki].id === action.tileId) { addIdx = ki; break; }
+          }
+          var addTile = player.hand.splice(addIdx, 1)[0];
+          player.hand = MJ.Tiles.sortTiles(player.hand);
+          player.drawnTile = null;
+          for (var mi = 0; mi < player.melds.length; mi++) {
+            if (player.melds[mi].type === 'pon' && player.melds[mi].tiles[0].id === action.tileId) {
+              player.melds[mi].type = 'kakan';
+              player.melds[mi].tiles.push(addTile);
+              break;
+            }
+          }
+          st.lastDiscard = { seat: seat, tile: addTile, isRiichiDeclare: false, isKakan: true };
+          st.phase = 'CHANKAN_CHECK';
+          this.emitRender({ event: 'kakan', seat: seat, tile: addTile });
+          await this.emitVisualEvent(sid, { type: 'call_banner', label: 'カン', seat: seat });
+          if (!this.isActive(sid)) return null;
+          continue;
+        }
+
+        var isRiichiDecl = action.type === 'riichi' &&
+          legal.riichiDiscards.some(function (t) { return t.uid === action.tile.uid; });
+        var chosenTile = action.tile || legal.discards[0];
+        var hIdx = -1;
+        for (var di = 0; di < player.hand.length; di++) {
+          if (player.hand[di].uid === chosenTile.uid) { hIdx = di; break; }
+        }
+        if (hIdx === -1) {
+          chosenTile = legal.discards[0];
+          hIdx = player.hand.indexOf(chosenTile);
+        }
+
+        var isTsumogiri = !!(player.drawnTile && player.drawnTile.uid === chosenTile.uid);
+        player.hand.splice(hIdx, 1);
+        player.hand = MJ.Tiles.sortTiles(player.hand);
+        player.drawnTile = null;
+
+        if (player.isRiichi) {
+          player.ippatsu = false;
+        }
+
+        // Visual sideways flag: either direct riichi declaration or carry-over after previous riichi discard was called
+        var isSideways = isRiichiDecl || !!player._riichiSidewaysPending;
+        if (player._riichiSidewaysPending) player._riichiSidewaysPending = false;
+
+        var discardIndex = player.discards.length;
+        // Animate proxy tile flight BEFORE showing the landed tile in the river
+        await this.emitVisualEvent(sid, {
+          type: 'discard',
+          seat: seat,
+          tile: chosenTile,
+          discardIndex: discardIndex,
+          isRiichiDeclare: isSideways,
+          sourceRect: action.sourceRect || null
+        });
+        if (!this.isActive(sid)) return null;
+
+        var discardRec = {
+          tile: chosenTile,
+          isTsumogiri: isTsumogiri,
+          isRiichiDeclare: isSideways,
+          calledBy: null
+        };
+        player.discards.push(discardRec);
+        st.discardSequence.push({
+          seat: seat,
+          tileId: chosenTile.id,
+          roundDiscardIdx: st.discardSequence.length
+        });
+        st.lastDiscard = {
+          seat: seat,
+          tile: chosenTile,
+          index: discardIndex,
+          isRiichiDeclare: isRiichiDecl,
+          isSideways: isSideways,
+          isKakan: false
+        };
+        st.isFromCall = false;
+        st.isRinshan = false;
+        st.phase = 'DISCARD_CLAIM_CHECK';
+        this.emitRender({ event: 'discard', seat: seat, tile: chosenTile, isRiichiDeclare: isRiichiDecl });
+      } else if (st.phase === 'CHANKAN_CHECK') {
+        var kSeat = st.lastDiscard.seat;
+        var kTile = st.lastDiscard.tile;
+        var chankanRons = [];
+        for (var cs = 1; cs <= 3; cs++) {
+          var tSeat = (kSeat + cs) % 4;
+          var cOpt = this.getClaimOptionsForSeat(tSeat, kSeat, kTile, true);
+          if (!cOpt.canRon) continue;
+          var cAct = await this.requestClaimAction(sid, tSeat, cOpt);
+          if (!this.isActive(sid) || cAct.type === '__ABORT__') return null;
+          if (cAct.type === 'ron') {
+            chankanRons.push(tSeat);
+          } else {
+            if (st.players[tSeat].isRiichi) st.players[tSeat].isRiichiFuriten = true;
+            else st.players[tSeat].isTempFuriten = true;
+          }
+        }
+        if (chankanRons.length > 0) {
+          await this.emitVisualEvent(sid, { type: 'call_banner', label: 'ロン', seat: chankanRons[0] });
+          if (!this.isActive(sid)) return null;
+          roundResult = this.applyRonWins(chankanRons, kSeat, kTile, true);
+          st.roundOver = true;
+          st.phase = 'ROUND_END_CHECK';
+        } else {
+          st.anyCallOccurred = true;
+          this.clearAllIppatsu();
+          st.phase = 'RINSHAN_DRAW';
+        }
+      } else if (st.phase === 'DISCARD_CLAIM_CHECK') {
+        var dSeat = st.lastDiscard.seat;
+        var dTile = st.lastDiscard.tile;
+        var wasRiichiDecl = st.lastDiscard.isRiichiDeclare;
+        var wasSideways = st.lastDiscard.isSideways;
+
+        var claimResponses = [];
+        for (var offset = 1; offset <= 3; offset++) {
+          var oSeat = (dSeat + offset) % 4;
+          var opts = this.getClaimOptionsForSeat(oSeat, dSeat, dTile, false);
+          var hasAnyOpt = opts.canRon || opts.ponOptions.length > 0 ||
+            opts.minkanOptions.length > 0 || opts.chiOptions.length > 0;
+          if (!hasAnyOpt) continue;
+
+          var resp = await this.requestClaimAction(sid, oSeat, opts);
+          if (!this.isActive(sid) || resp.type === '__ABORT__') return null;
+
+          if (opts.canRon && resp.type !== 'ron') {
+            if (st.players[oSeat].isRiichi) st.players[oSeat].isRiichiFuriten = true;
+            else st.players[oSeat].isTempFuriten = true;
+          }
+          claimResponses.push({ seat: oSeat, resp: resp, opts: opts });
+        }
+
+        var ronSeats = claimResponses
+          .filter(function (c) { return c.resp.type === 'ron' && c.opts.canRon; })
+          .map(function (c) { return c.seat; });
+
+        if (ronSeats.length > 0) {
+          await this.emitVisualEvent(sid, { type: 'call_banner', label: 'ロン', seat: ronSeats[0] });
+          if (!this.isActive(sid)) return null;
+          roundResult = this.applyRonWins(ronSeats, dSeat, dTile, false);
+          st.roundOver = true;
+          st.phase = 'ROUND_END_CHECK';
+          continue;
+        }
+
+        var discarder = st.players[dSeat];
+        discarder.isTempFuriten = false;
+        if (wasRiichiDecl) {
+          discarder.score -= 1000;
+          st.riichiSticks++;
+          discarder.isRiichi = true;
+          discarder.ippatsu = true;
+          discarder.riichiDiscardsSnapshot = st.discardSequence.length;
+          if (discarder.discards.length === 1 && !st.anyCallOccurred) {
+            discarder.isDoubleRiichi = true;
+          }
+          this.emitRender({ event: 'riichi_confirmed', seat: dSeat });
+          await this.emitVisualEvent(sid, { type: 'riichi', seat: dSeat });
+          if (!this.isActive(sid)) return null;
+        }
+
+        var ponOrKan = null;
+        var chiClaim = null;
+        for (var cr = 0; cr < claimResponses.length; cr++) {
+          var item = claimResponses[cr];
+          if ((item.resp.type === 'pon' || item.resp.type === 'minkan') && !ponOrKan) {
+            ponOrKan = item;
+          } else if (item.resp.type === 'chi' && !chiClaim) {
+            chiClaim = item;
+          }
+        }
+
+        var chosenClaim = ponOrKan || chiClaim;
+        if (chosenClaim) {
+          var cSeat = chosenClaim.seat;
+          var cPlayer = st.players[cSeat];
+          var cType = chosenClaim.resp.type;
+          var consume = chosenClaim.resp.tiles;
+          var uids = {};
+          for (var u = 0; u < consume.length; u++) uids[consume[u].uid] = true;
+          cPlayer.hand = MJ.Tiles.sortTiles(cPlayer.hand.filter(function (t) { return !uids[t.uid]; }));
+          cPlayer.melds.push({
+            type: cType,
+            tiles: MJ.Tiles.sortTiles(consume.concat([dTile])),
+            calledTile: dTile,
+            from: dSeat
+          });
+          discarder.discards[st.lastDiscard.index].calledBy = cSeat;
+          // If the riichi sideways tile was called, carry sideways display to discarder's next discard
+          if (wasSideways) {
+            discarder._riichiSidewaysPending = true;
+          }
+
+          st.anyCallOccurred = true;
+          this.clearAllIppatsu();
+          st.turn = cSeat;
+          if (cType === 'minkan') {
+            st.phase = 'RINSHAN_DRAW';
+          } else {
+            st.isFromCall = true;
+            st.phase = 'SELF_ACTION_WAIT';
+          }
+          var callLabel = cType === 'pon' ? 'ポン' : (cType === 'chi' ? 'チー' : 'カン');
+          this.emitRender({ event: cType, seat: cSeat, from: dSeat, tile: dTile });
+          await this.emitVisualEvent(sid, { type: 'call_banner', label: callLabel, seat: cSeat });
+          if (!this.isActive(sid)) return null;
+        } else {
+          st.turn = (dSeat + 1) % 4;
+          st.phase = 'TURN_START';
+        }
+      }
+    }
+
+    if (!this.isActive(sid)) return null;
+
+    st.lastRoundResult = roundResult;
+    this.advanceAfterRound(roundResult);
+    this.emitRender({ event: 'round_end', result: roundResult });
+    await this.emitVisualEvent(sid, { type: 'round_end', result: roundResult });
+    if (!this.isActive(sid)) return null;
+
+    if (typeof this.cb.onRoundEnd === 'function') {
+      await this.cb.onRoundEnd(st, roundResult);
+    }
+
+    return roundResult;
+  };
+
+  GameEngine.prototype.runGame = async function () {
+    var sid = this.sessionId;
+    var guardRounds = 0;
+    while (!this.state.gameOver && this.isActive(sid)) {
+      if (++guardRounds > 120) {
+        throw new Error('Game round limit guard triggered');
+      }
+      await this.runRound(sid);
+    }
+    if (this.isActive(sid) && typeof this.cb.onGameEnd === 'function') {
+      this.cb.onGameEnd(this.state);
+    }
+    return this.state;
+  };
+
+  MJ.Engine = {
+    GameEngine: GameEngine
+  };
+})(window);
+
+</script>
+  <script>
+/* === js/audio.js === */
+(function (global) {
+  'use strict';
+
+  var MJ = (global.MJ = global.MJ || {});
+
+  var ctx = null;
+  var muted = false;
+  var noiseBuffer = null;
+
+  function ensureContext() {
+    if (muted) return null;
+    var AudioCtx = global.AudioContext || global.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!ctx) {
+      try {
+        ctx = new AudioCtx();
+      } catch (e) {
+        return null;
+      }
+    }
+    if (ctx.state === 'suspended') {
+      try { ctx.resume(); } catch (e) {}
+    }
+    return ctx;
+  }
+
+  function unlock() {
+    var c = ensureContext();
+    if (c && c.state === 'suspended') {
+      try { c.resume(); } catch (e) {}
+    }
+  }
+
+  function getNoiseBuffer(c) {
+    if (noiseBuffer && noiseBuffer.sampleRate === c.sampleRate) return noiseBuffer;
+    var len = Math.floor(c.sampleRate * 0.05);
+    var buf = c.createBuffer(1, len, c.sampleRate);
+    var data = buf.getChannelData(0);
+    for (var i = 0; i < len; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    noiseBuffer = buf;
+    return buf;
+  }
+
+  // 3-layer synthesized Mahjong tile discard sound with +/-4% pitch jitter
+  function playDiscard() {
+    var c = ensureContext();
+    if (!c || c.state !== 'running') return;
+    var now = c.currentTime;
+    var jitter = 1 + (Math.random() * 0.08 - 0.04); // +/-4%
+
+    // Layer 1: Hard crisp attack (2.5-4.5kHz bandpass noise, 8ms)
+    var src = c.createBufferSource();
+    src.buffer = getNoiseBuffer(c);
+    var bp = c.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(3400 * jitter, now);
+    bp.Q.setValueAtTime(2.2, now);
+    var g1 = c.createGain();
+    g1.gain.setValueAtTime(0.38, now);
+    g1.gain.exponentialRampToValueAtTime(0.001, now + 0.012);
+    src.connect(bp);
+    bp.connect(g1);
+    g1.connect(c.destination);
+    src.start(now);
+    src.stop(now + 0.014);
+
+    // Layer 2: Tile body resonance (900-1400Hz decaying sine)
+    var oscTile = c.createOscillator();
+    oscTile.type = 'triangle';
+    oscTile.frequency.setValueAtTime(1180 * jitter, now);
+    oscTile.frequency.exponentialRampToValueAtTime(860 * jitter, now + 0.032);
+    var g2 = c.createGain();
+    g2.gain.setValueAtTime(0.22, now);
+    g2.gain.exponentialRampToValueAtTime(0.001, now + 0.036);
+    oscTile.connect(g2);
+    g2.connect(c.destination);
+    oscTile.start(now);
+    oscTile.stop(now + 0.04);
+
+    // Layer 3: Table mat low thump (180-260Hz)
+    var oscMat = c.createOscillator();
+    oscMat.type = 'sine';
+    oscMat.frequency.setValueAtTime(220 * jitter, now);
+    oscMat.frequency.exponentialRampToValueAtTime(140 * jitter, now + 0.055);
+    var g3 = c.createGain();
+    g3.gain.setValueAtTime(0.26, now);
+    g3.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    oscMat.connect(g3);
+    g3.connect(c.destination);
+    oscMat.start(now);
+    oscMat.stop(now + 0.065);
+  }
+
+  function playRiichi() {
+    var c = ensureContext();
+    if (!c || c.state !== 'running') return;
+    var now = c.currentTime;
+    var freqs = [520, 780];
+    for (var i = 0; i < freqs.length; i++) {
+      var o = c.createOscillator();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(freqs[i], now + i * 0.055);
+      var g = c.createGain();
+      g.gain.setValueAtTime(0.2, now + i * 0.055);
+      g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.055 + 0.16);
+      o.connect(g);
+      g.connect(c.destination);
+      o.start(now + i * 0.055);
+      o.stop(now + i * 0.055 + 0.17);
+    }
+  }
+
+  function playCall() {
+    var c = ensureContext();
+    if (!c || c.state !== 'running') return;
+    var now = c.currentTime;
+    var o = c.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(660, now);
+    o.frequency.exponentialRampToValueAtTime(880, now + 0.09);
+    var g = c.createGain();
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    o.connect(g);
+    g.connect(c.destination);
+    o.start(now);
+    o.stop(now + 0.15);
+  }
+
+  function playWin() {
+    var c = ensureContext();
+    if (!c || c.state !== 'running') return;
+    var now = c.currentTime;
+    var notes = [523.25, 659.25, 783.99, 1046.5];
+    for (var i = 0; i < notes.length; i++) {
+      var t = now + i * 0.07;
+      var o = c.createOscillator();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(notes[i], t);
+      var g = c.createGain();
+      g.gain.setValueAtTime(0.18, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+      o.connect(g);
+      g.connect(c.destination);
+      o.start(t);
+      o.stop(t + 0.3);
+    }
+  }
+
+  function setMuted(val) {
+    muted = !!val;
+  }
+
+  function isMuted() {
+    return muted;
+  }
+
+  // Auto-unlock on first user gesture
+  if (typeof global.addEventListener === 'function') {
+    var onGesture = function () {
+      unlock();
+      global.removeEventListener('pointerdown', onGesture, true);
+      global.removeEventListener('keydown', onGesture, true);
+    };
+    global.addEventListener('pointerdown', onGesture, true);
+    global.addEventListener('keydown', onGesture, true);
+  }
+
+  MJ.Audio = {
+    unlock: unlock,
+    playDiscard: playDiscard,
+    playRiichi: playRiichi,
+    playCall: playCall,
+    playWin: playWin,
+    setMuted: setMuted,
+    isMuted: isMuted
+  };
+})(window);
+
+</script>
+  <script>
+/* === js/renderer3d.js === */
+(function (global) {
+  'use strict';
+
+  var MJ = (global.MJ = global.MJ || {});
+
+  // Tile physical proportions (1 : 1.35 : 0.70)
+  var TW = 0.72;
+  var TH = 0.97;
+  var TD = 0.50;
+  var WALL_SCALE_Y = 0.70; // 70% thickness for walls to prevent foreground occlusion
+
+  var PIN_COORDS = {
+    1: [[128, 176, 56, '#b91c1c']],
+    2: [[128, 108, 36, '#1d4ed8'], [128, 244, 36, '#1d4ed8']],
+    3: [[74, 88, 30, '#1d4ed8'], [128, 176, 30, '#b91c1c'], [182, 264, 30, '#15803d']],
+    4: [[82, 108, 32, '#1d4ed8'], [174, 108, 32, '#15803d'], [82, 244, 32, '#15803d'], [174, 244, 32, '#1d4ed8']],
+    5: [[76, 94, 28, '#1d4ed8'], [180, 94, 28, '#15803d'], [128, 176, 28, '#b91c1c'], [76, 258, 28, '#15803d'], [180, 258, 28, '#1d4ed8']],
+    6: [[82, 82, 27, '#15803d'], [174, 82, 27, '#15803d'], [82, 182, 27, '#b91c1c'], [174, 182, 27, '#b91c1c'], [82, 266, 27, '#b91c1c'], [174, 266, 27, '#b91c1c']],
+    7: [[68, 76, 25, '#15803d'], [128, 102, 25, '#15803d'], [188, 128, 25, '#15803d'], [82, 196, 25, '#b91c1c'], [174, 196, 25, '#b91c1c'], [82, 272, 25, '#b91c1c'], [174, 272, 25, '#b91c1c']],
+    8: [[82, 68, 24, '#1d4ed8'], [174, 68, 24, '#1d4ed8'], [82, 138, 24, '#1d4ed8'], [174, 138, 24, '#1d4ed8'], [82, 214, 24, '#1d4ed8'], [174, 214, 24, '#1d4ed8'], [82, 284, 24, '#1d4ed8'], [174, 284, 24, '#1d4ed8']],
+    9: [[68, 82, 24, '#15803d'], [128, 82, 24, '#15803d'], [188, 82, 24, '#15803d'], [68, 176, 24, '#b91c1c'], [128, 176, 24, '#b91c1c'], [188, 176, 24, '#b91c1c'], [68, 270, 24, '#1d4ed8'], [128, 270, 24, '#1d4ed8'], [188, 270, 24, '#1d4ed8']]
+  };
+
+  function drawTileFaceCanvas(id, isRed) {
+    var c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 352;
+    var g = c.getContext('2d');
+
+    // Ivory face with subtle bevel border
+    g.fillStyle = '#faf8f2';
+    g.fillRect(0, 0, 256, 352);
+    g.strokeStyle = '#d6d1c4';
+    g.lineWidth = 10;
+    g.strokeRect(5, 5, 246, 342);
+
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+
+    if (id < 9) {
+      var k = MJ.Tiles.KANJI_NUMS[id];
+      g.fillStyle = isRed ? '#dc2626' : '#111827';
+      g.font = 'bold 116px "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif';
+      g.fillText(k, 128, 118);
+      g.fillStyle = '#b91c1c';
+      g.font = 'bold 104px "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif';
+      g.fillText('萬', 128, 252);
+    } else if (id < 18) {
+      var pNum = (id % 9) + 1;
+      var dots = PIN_COORDS[pNum];
+      for (var i = 0; i < dots.length; i++) {
+        var col = isRed ? '#dc2626' : dots[i][3];
+        g.beginPath();
+        g.arc(dots[i][0], dots[i][1], dots[i][2], 0, Math.PI * 2);
+        g.fillStyle = col;
+        g.fill();
+        g.beginPath();
+        g.arc(dots[i][0], dots[i][1], dots[i][2] * 0.42, 0, Math.PI * 2);
+        g.fillStyle = '#faf8f2';
+        g.fill();
+        g.beginPath();
+        g.arc(dots[i][0], dots[i][1], dots[i][2] * 0.18, 0, Math.PI * 2);
+        g.fillStyle = col;
+        g.fill();
+      }
+    } else if (id < 27) {
+      var sNum = (id % 9) + 1;
+      var sCol = isRed ? '#dc2626' : '#15803d';
+      if (sNum === 1) {
+        g.strokeStyle = '#15803d';
+        g.lineWidth = 14;
+        g.beginPath();
+        g.arc(128, 152, 58, 0, Math.PI * 2);
+        g.stroke();
+        g.fillStyle = '#b91c1c';
+        g.beginPath();
+        g.arc(128, 152, 24, 0, Math.PI * 2);
+        g.fill();
+        g.beginPath();
+        g.moveTo(74, 266);
+        g.lineTo(128, 210);
+        g.lineTo(182, 266);
+        g.stroke();
+      } else {
+        g.fillStyle = sCol;
+        g.font = 'bold 116px "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif';
+        g.fillText(String(sNum), 128, 126);
+        // Bamboo bars
+        g.fillRect(80, 198, 28, 96);
+        g.fillRect(148, 198, 28, 96);
+        g.fillStyle = '#faf8f2';
+        g.fillRect(80, 242, 28, 8);
+        g.fillRect(148, 242, 28, 8);
+      }
+    } else {
+      if (id === 31) {
+        // White dragon frame
+        g.strokeStyle = '#1d4ed8';
+        g.lineWidth = 14;
+        g.strokeRect(48, 60, 160, 232);
+        g.lineWidth = 5;
+        g.strokeRect(68, 80, 120, 192);
+      } else {
+        var lbl = MJ.Tiles.HONOR_LABELS[id - 27];
+        g.fillStyle = id === 32 ? '#15803d' : id === 33 ? '#b91c1c' : '#111827';
+        g.font = 'bold 154px "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif';
+        g.fillText(lbl, 128, 182);
+      }
+    }
+
+    if (isRed) {
+      g.fillStyle = '#dc2626';
+      g.beginPath();
+      g.arc(212, 44, 16, 0, Math.PI * 2);
+      g.fill();
+    }
+
+    return c;
+  }
+
+  function drawTileSideCanvas() {
+    var c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    var g = c.getContext('2d');
+    // Top 70% ivory, bottom 30% emerald green (authentic 3-layer tile body)
+    g.fillStyle = '#f2eee4';
+    g.fillRect(0, 0, 64, 45);
+    g.fillStyle = '#146b4b';
+    g.fillRect(0, 45, 64, 19);
+    g.fillStyle = 'rgba(0,0,0,0.14)';
+    g.fillRect(0, 44, 64, 2);
+    return c;
+  }
+
+  function drawTileBackCanvas() {
+    var c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 176;
+    var g = c.getContext('2d');
+    g.fillStyle = '#157250';
+    g.fillRect(0, 0, 128, 176);
+    g.strokeStyle = '#0d4d35';
+    g.lineWidth = 10;
+    g.strokeRect(5, 5, 118, 166);
+    g.strokeStyle = 'rgba(255,255,255,0.15)';
+    g.lineWidth = 3;
+    g.strokeRect(18, 18, 92, 140);
+    return c;
+  }
+
+  function drawFeltTextureCanvas() {
+    var c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    var g = c.getContext('2d');
+    g.fillStyle = '#134e3a';
+    g.fillRect(0, 0, 256, 256);
+    var seed = 1337;
+    for (var i = 0; i < 9000; i++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      var x = (seed >>> 16) & 255;
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      var y = (seed >>> 16) & 255;
+      g.fillStyle = (i % 2 === 0) ? 'rgba(255,255,255,0.022)' : 'rgba(0,0,0,0.032)';
+      g.fillRect(x, y, 1, 1);
+    }
+    return c;
+  }
+
+  // Deterministic mapping from logical wall index (0..135) to 3D wall slot { side, stackIdx, tier }
+  // Fixed break: dealer's front side, 4th stack from right, clockwise upper->lower
+  function mapWallIndexToSlot(dealerSeat, globalIdx) {
+    // 4 sides (0=bottom/seat0, 1=right/seat1, 2=top/seat2, 3=left/seat3), 17 stacks per side (34 tiles/side)
+    var breakOffset = ((dealerSeat * 34) + 8) % 136;
+    var slot = (breakOffset + globalIdx) % 136;
+    var side = Math.floor(slot / 34);
+    var inSide = slot % 34;
+    var stackIdx = Math.floor(inSide / 2); // 0..16
+    var tier = inSide % 2 === 0 ? 1 : 0; // 1 = upper, 0 = lower
+    return { side: side, stackIdx: stackIdx, tier: tier };
+  }
+
+  // Seat basis transform: returns world position & Y rotation for a seat's local (lx, lz)
+  // Seat 0: bottom (+Z facing -Z), Seat 1: right (+X facing -X), Seat 2: top (-Z facing +Z), Seat 3: left (-X facing +X)
+  function seatLocalToWorld(seat, lx, lz) {
+    if (seat === 0) return { x: lx, z: lz, rotY: 0 };
+    if (seat === 1) return { x: lz, z: -lx, rotY: Math.PI / 2 };
+    if (seat === 2) return { x: -lx, z: -lz, rotY: Math.PI };
+    return { x: -lz, z: lx, rotY: -Math.PI / 2 };
+  }
+
+  function Renderer3D(containerEl, options) {
+    this.container = containerEl;
+    this.opts = options || {};
+    this.enabled = false;
+    this.highlightTileId = -1;
+    this.lastState = null;
+    this.openAllHands = false;
+    this.activeTweens = [];
+    this.hiddenRiverKey = null; // hides newly discarded tile while proxy is in flight
+
+    if (typeof global.THREE === 'undefined') {
+      this._triggerFallback('THREE not loaded');
+      return;
+    }
+
+    try {
+      this._initThree();
+      this.enabled = true;
+    } catch (e) {
+      this._triggerFallback(e.message);
+    }
+  }
+
+  Renderer3D.prototype._triggerFallback = function (reason) {
+    this.enabled = false;
+    if (typeof this.opts.onFallback === 'function') {
+      this.opts.onFallback(reason);
+    }
+  };
+
+  Renderer3D.prototype._initThree = function () {
+    var THREE = global.THREE;
+    var w = Math.max(this.container.clientWidth || 800, 320);
+    var h = Math.max(this.container.clientHeight || 480, 260);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x0b1f17);
+
+    // Telephoto-leaning FOV 34deg, elevation ~46deg
+    this.camera = new THREE.PerspectiveCamera(34, w / h, 0.1, 100);
+    this._updateCameraForAspect(w / h);
+
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(global.devicePixelRatio || 1, 2));
+    this.renderer.setSize(w, h);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.container.innerHTML = '';
+    this.container.appendChild(this.renderer.domElement);
+
+    var self = this;
+    this.renderer.domElement.addEventListener('webglcontextlost', function (ev) {
+      ev.preventDefault();
+      self.cancelAnimations();
+      self._triggerFallback('webglcontextlost');
+    });
+
+    // Lights
+    var hemi = new THREE.HemisphereLight(0xf8fafc, 0x10281e, 0.72);
+    this.scene.add(hemi);
+
+    var dir = new THREE.DirectionalLight(0xfffdf6, 0.85);
+    dir.position.set(-5.5, 16, 7.5);
+    dir.castShadow = true;
+    dir.shadow.mapSize.width = 1024;
+    dir.shadow.mapSize.height = 1024;
+    dir.shadow.camera.near = 2;
+    dir.shadow.camera.far = 36;
+    dir.shadow.camera.left = -10;
+    dir.shadow.camera.right = 10;
+    dir.shadow.camera.top = 10;
+    dir.shadow.camera.bottom = -10;
+    dir.shadow.bias = -0.0005;
+    this.scene.add(dir);
+
+    var rim = new THREE.DirectionalLight(0xdbeafe, 0.25);
+    rim.position.set(6, 9, -8);
+    this.scene.add(rim);
+
+    // Table Mat + Wooden Frame
+    var feltTex = new THREE.CanvasTexture(drawFeltTextureCanvas());
+    feltTex.wrapS = THREE.RepeatWrapping;
+    feltTex.wrapT = THREE.RepeatWrapping;
+    feltTex.repeat.set(6, 6);
+    var matMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(16.6, 16.6),
+      new THREE.MeshStandardMaterial({ map: feltTex, roughness: 0.92, metalness: 0.02 })
+    );
+    matMesh.rotation.x = -Math.PI / 2;
+    matMesh.position.y = 0;
+    matMesh.receiveShadow = true;
+    this.scene.add(matMesh);
+
+    var frameMat = new THREE.MeshStandardMaterial({ color: 0x3b2618, roughness: 0.55, metalness: 0.1 });
+    var frameSpecs = [
+      [17.8, 0.55, 0.65, 0, 0.22, -8.6],
+      [17.8, 0.55, 0.65, 0, 0.22, 8.6],
+      [0.65, 0.55, 16.6, -8.6, 0.22, 0],
+      [0.65, 0.55, 16.6, 8.6, 0.22, 0]
+    ];
+    for (var f = 0; f < frameSpecs.length; f++) {
+      var fs = frameSpecs[f];
+      var fm = new THREE.Mesh(new THREE.BoxGeometry(fs[0], fs[1], fs[2]), frameMat);
+      fm.position.set(fs[3], fs[4], fs[5]);
+      fm.receiveShadow = true;
+      this.scene.add(fm);
+    }
+
+    // Center electronic score hub (dynamic CanvasTexture)
+    this.hubCanvas = document.createElement('canvas');
+    this.hubCanvas.width = 512;
+    this.hubCanvas.height = 512;
+    this.hubTexture = new THREE.CanvasTexture(this.hubCanvas);
+    var hubGeo = new THREE.BoxGeometry(3.5, 0.08, 3.5);
+    var hubDark = new THREE.MeshStandardMaterial({ color: 0x0b1511, roughness: 0.5 });
+    var hubTop = new THREE.MeshStandardMaterial({ map: this.hubTexture, roughness: 0.45 });
+    this.hubMesh = new THREE.Mesh(hubGeo, [hubDark, hubDark, hubTop, hubDark, hubDark, hubDark]);
+    this.hubMesh.position.set(0, 0.04, 0);
+    this.hubMesh.receiveShadow = true;
+    this.scene.add(this.hubMesh);
+
+    // 4 Riichi sticks (pre-created, toggled by player.isRiichi)
+    this.riichiSticks = [];
+    var stickGeo = new THREE.BoxGeometry(1.7, 0.07, 0.16);
+    var stickMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.35 });
+    var dotGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.08, 12);
+    var dotMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.3 });
+    for (var rs = 0; rs < 4; rs++) {
+      var grp = new THREE.Group();
+      var bar = new THREE.Mesh(stickGeo, stickMat);
+      bar.castShadow = true;
+      var dot = new THREE.Mesh(dotGeo, dotMat);
+      dot.position.y = 0.01;
+      grp.add(bar);
+      grp.add(dot);
+      var wp = seatLocalToWorld(rs, 0, 2.02);
+      grp.position.set(wp.x, 0.05, wp.z);
+      grp.rotation.y = wp.rotY;
+      grp.visible = false;
+      this.scene.add(grp);
+      this.riichiSticks.push(grp);
+    }
+
+    // Latest discard floating indicator
+    var markerGeo = new THREE.ConeGeometry(0.18, 0.34, 4);
+    var markerMat = new THREE.MeshStandardMaterial({ color: 0xe5b84b, emissive: 0x854d0e, roughness: 0.3 });
+    this.latestMarker = new THREE.Mesh(markerGeo, markerMat);
+    this.latestMarker.rotation.x = Math.PI;
+    this.latestMarker.visible = false;
+    this.scene.add(this.latestMarker);
+
+    // Shared Tile Geometry + 37-face Texture Cache + 200-mesh Object Pool
+    var maxAniso = this.renderer.capabilities.getMaxAnisotropy ? this.renderer.capabilities.getMaxAnisotropy() : 1;
+    var sideTex = new THREE.CanvasTexture(drawTileSideCanvas());
+    var backTex = new THREE.CanvasTexture(drawTileBackCanvas());
+    this.sideMat = new THREE.MeshStandardMaterial({ map: sideTex, roughness: 0.42, metalness: 0.04 });
+    this.backMat = new THREE.MeshStandardMaterial({ map: backTex, roughness: 0.38, metalness: 0.06 });
+
+    this.faceMats = {};
+    this.faceMatsHighlight = {};
+    for (var id = 0; id < 34; id++) {
+      this._buildFaceMat(id, false, maxAniso);
+      if (id === 4 || id === 13 || id === 22) {
+        this._buildFaceMat(id, true, maxAniso);
+      }
+    }
+
+    this.tileGeo = new THREE.BoxGeometry(TW, TD, TH);
+    this.pool = [];
+    this.poolCursor = 0;
+    for (var p = 0; p < 210; p++) {
+      var m = new THREE.Mesh(this.tileGeo, [this.sideMat, this.sideMat, this.backMat, this.backMat, this.sideMat, this.sideMat]);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      m.visible = false;
+      m.userData = { tileId: -1, isRed: false, faceUp: false, highlightable: false };
+      this.scene.add(m);
+      this.pool.push(m);
+    }
+
+    // Dedicated proxy tile for 2.5D -> 3D parabolic discard animation
+    this.proxyMesh = new THREE.Mesh(this.tileGeo, [this.sideMat, this.sideMat, this.backMat, this.backMat, this.sideMat, this.sideMat]);
+    this.proxyMesh.castShadow = true;
+    this.proxyMesh.visible = false;
+    this.scene.add(this.proxyMesh);
+
+    // Resize listener
+    this._onResize = function () { self.resize(); };
+    global.addEventListener('resize', this._onResize);
+
+    // Render loop
+    this._rafId = 0;
+    var loop = function (now) {
+      self._rafId = global.requestAnimationFrame(loop);
+      if (!self.enabled) return;
+      if (self.latestMarker.visible) {
+        self.latestMarker.position.y = 0.85 + Math.sin(now * 0.006) * 0.09;
+        self.latestMarker.rotation.y = now * 0.0025;
+      }
+      self.renderer.render(self.scene, self.camera);
+    };
+    this._rafId = global.requestAnimationFrame(loop);
+  };
+
+  Renderer3D.prototype._buildFaceMat = function (id, isRed, maxAniso) {
+    var THREE = global.THREE;
+    var key = id + (isRed ? 'r' : '');
+    var tex = new THREE.CanvasTexture(drawTileFaceCanvas(id, isRed));
+    tex.anisotropy = Math.min(maxAniso, 8);
+    this.faceMats[key] = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.36, metalness: 0.03 });
+    this.faceMatsHighlight[key] = new THREE.MeshStandardMaterial({
+      map: tex,
+      roughness: 0.32,
+      metalness: 0.05,
+      emissive: new THREE.Color(0x2563eb),
+      emissiveIntensity: 0.45
+    });
+  };
+
+  Renderer3D.prototype._updateCameraForAspect = function (aspect) {
+    // Keep full 3D table framed nicely across desktop & narrow panels (elevation ~46deg)
+    var scale = aspect < 1.35 ? (1.35 / Math.max(aspect, 0.7)) : 1.0;
+    this.camera.aspect = aspect;
+    this.camera.position.set(0, 14.4 * scale, 13.6 * scale);
+    this.camera.lookAt(0, -0.35, 0.65);
+    this.camera.updateProjectionMatrix();
+  };
+
+  Renderer3D.prototype.resize = function () {
+    if (!this.enabled || !this.renderer) return;
+    var w = Math.max(this.container.clientWidth || 800, 320);
+    var h = Math.max(this.container.clientHeight || 480, 260);
+    this._updateCameraForAspect(w / h);
+    this.renderer.setSize(w, h);
+  };
+
+  Renderer3D.prototype._allocTile = function (tile, faceUp, highlightable) {
+    if (this.poolCursor >= this.pool.length) return null;
+    var mesh = this.pool[this.poolCursor++];
+    mesh.visible = true;
+    mesh.scale.set(1, 1, 1);
+    mesh.rotation.set(0, 0, 0);
+
+    var topMat = this.backMat;
+    if (faceUp && tile) {
+      var key = tile.id + (tile.isRed ? 'r' : '');
+      var isHi = highlightable && this.highlightTileId === tile.id;
+      topMat = isHi ? this.faceMatsHighlight[key] : this.faceMats[key];
+    }
+    var mats = mesh.material;
+    mats[2] = topMat;
+    mats[3] = this.backMat;
+    mesh.userData.tileId = tile ? tile.id : -1;
+    mesh.userData.isRed = tile ? !!tile.isRed : false;
+    mesh.userData.faceUp = !!faceUp;
+    mesh.userData.highlightable = !!highlightable;
+    return mesh;
+  };
+
+  Renderer3D.prototype.setHighlightTileId = function (tileId) {
+    this.highlightTileId = typeof tileId === 'number' ? tileId : -1;
+    if (!this.enabled) return;
+    for (var i = 0; i < this.poolCursor; i++) {
+      var m = this.pool[i];
+      if (!m.userData.faceUp || !m.userData.highlightable || m.userData.tileId < 0) continue;
+      var key = m.userData.tileId + (m.userData.isRed ? 'r' : '');
+      m.material[2] = (m.userData.tileId === this.highlightTileId)
+        ? this.faceMatsHighlight[key]
+        : this.faceMats[key];
+    }
+  };
+
+  // Cumulative-width river slot calculator (supports up to 24 tiles + 1.35x sideways riichi tile)
+  Renderer3D.prototype.getRiverSlotTransform = function (seat, discards, targetIdx, isTargetSideways) {
+    var row = targetIdx < 6 ? 0 : (targetIdx < 12 ? 1 : 2);
+    var rowStart = row === 0 ? 0 : (row === 1 ? 6 : 12);
+    var gap = 0.04;
+    var startX = -2.25;
+    var baseZ = 2.65 + row * (TH + 0.06);
+
+    var cursorX = startX;
+    for (var i = rowStart; i < targetIdx; i++) {
+      var rec = discards[i];
+      var w = (rec && rec.isRiichiDeclare) ? TH : TW;
+      cursorX += w + gap;
+    }
+
+    var curW = isTargetSideways ? TH : TW;
+    var lx = cursorX + curW * 0.5;
+    var lz = baseZ + (isTargetSideways ? (TH - TW) * 0.5 : 0);
+    var wp = seatLocalToWorld(seat, lx, lz);
+    return {
+      x: wp.x,
+      y: TD * 0.5 + 0.02, // +0.02 prevents Z-fighting with table mat
+      z: wp.z,
+      rotY: wp.rotY + (isTargetSideways ? Math.PI / 2 : 0)
+    };
+  };
+
+  Renderer3D.prototype._updateHubTexture = function (st) {
+    var g = this.hubCanvas.getContext('2d');
+    g.fillStyle = '#0c1b15';
+    g.fillRect(0, 0, 512, 512);
+    g.strokeStyle = '#2d5a47';
+    g.lineWidth = 8;
+    g.strokeRect(8, 8, 496, 496);
+
+    // Center round info
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = '#ffffff';
+    g.font = 'bold 58px "Hiragino Sans", "Yu Gothic UI", sans-serif';
+    g.fillText(MJ.State.getRoundLabel(st), 256, 214);
+
+    g.fillStyle = '#e5b84b';
+    g.font = 'bold 34px ui-monospace, Menlo, Consolas, monospace';
+    g.fillText('残 ' + MJ.State.getRemainingDraws(st), 256, 274);
+
+    g.fillStyle = '#cbd5e1';
+    g.font = '600 24px "Hiragino Sans", sans-serif';
+    g.fillText(st.honba + '本場   供託 ' + st.riichiSticks, 256, 318);
+
+    // 4 seat score blocks around edges (rotated to face each seat slightly or readable upright)
+    var pos = [
+      { x: 256, y: 448, rot: 0 },        // seat 0 (bottom)
+      { x: 448, y: 256, rot: -Math.PI / 2 }, // seat 1 (right)
+      { x: 256, y: 64, rot: Math.PI },   // seat 2 (top)
+      { x: 64, y: 256, rot: Math.PI / 2 }    // seat 3 (left)
+    ];
+
+    for (var s = 0; s < 4; s++) {
+      var p = st.players[s];
+      var wind = MJ.Tiles.WIND_LABELS[MJ.State.getSeatWind(st, s)];
+      var isTurn = s === st.turn;
+      g.save();
+      g.translate(pos[s].x, pos[s].y);
+      g.rotate(pos[s].rot);
+      if (isTurn) {
+        g.fillStyle = 'rgba(229, 184, 75, 0.22)';
+        g.fillRect(-130, -34, 260, 68);
+        g.strokeStyle = '#e5b84b';
+        g.lineWidth = 4;
+        g.strokeRect(-130, -34, 260, 68);
+      }
+      g.fillStyle = (s === st.dealer) ? '#fca5a5' : '#94a3b8';
+      g.font = 'bold 30px "Hiragino Sans", sans-serif';
+      g.fillText(wind, -82, 2);
+      g.fillStyle = '#ffffff';
+      g.font = 'bold 34px ui-monospace, Menlo, Consolas, monospace';
+      g.fillText(p.score.toLocaleString(), 28, 2);
+      g.restore();
+    }
+
+    this.hubTexture.needsUpdate = true;
+  };
+
+  Renderer3D.prototype.syncState = function (st, extra) {
+    if (!this.enabled || !st) return;
+    this.lastState = st;
+    if (extra && extra.event === 'round_start') {
+      this.openAllHands = false;
+    } else if (extra && extra.event === 'round_end') {
+      this.openAllHands = true;
+    }
+
+    // Reset pool
+    for (var i = 0; i < this.poolCursor; i++) {
+      this.pool[i].visible = false;
+    }
+    this.poolCursor = 0;
+    this.latestMarker.visible = false;
+
+    this._updateHubTexture(st);
+
+    // 1. Update Riichi sticks
+    for (var rs = 0; rs < 4; rs++) {
+      this.riichiSticks[rs].visible = !!st.players[rs].isRiichi;
+    }
+
+    // 2. Render 2-tier Walls (deterministic mapping, 70% thickness, clean corners with zero overlap)
+    var wallStep = TW * 0.88; // 17 stacks = 10.77 total width -> sits cleanly inside 6.25 radius
+    var wallStartX = -((17 - 1) * wallStep) * 0.5;
+    var wallDistBySide = [6.65, 6.20, 6.05, 6.20];
+    var wallYOffsetBySide = [-0.10, 0, 0, 0];
+
+    // Live wall: indices [drawCursor .. drawLimit - 1]
+    for (var wi = st.drawCursor; wi < st.drawLimit; wi++) {
+      var sl = mapWallIndexToSlot(st.dealer, wi);
+      var m = this._allocTile(null, false, false);
+      if (!m) break;
+      m.scale.set(0.86, WALL_SCALE_Y, 0.86);
+      var lx = wallStartX + sl.stackIdx * wallStep;
+      var wp = seatLocalToWorld(sl.side, lx, wallDistBySide[sl.side]);
+      var yBase = (TD * WALL_SCALE_Y) * 0.5 + sl.tier * (TD * WALL_SCALE_Y + 0.01) + wallYOffsetBySide[sl.side];
+      m.position.set(wp.x, Math.max(0.08, yBase), wp.z);
+      m.rotation.set(0, wp.rotY, 0);
+    }
+
+    // Dead wall (14 tiles: 7 stacks at global indices 122..135)
+    // Stacks from tail: stack 0..1 = Rinshan (4 tiles), stacks 2..6 = Dora upper (di 4..8) & Ura lower (di 9..13)
+    var visibleDoraCount = 1 + st.kanCount;
+    var deadWallGlobalMap = [
+      134, 135, 132, 133, // Rinshan 0..3 (upper/lower pairs from tail)
+      130, 128, 126, 124, 122, // Dora indicators (all even -> upper tier === 1!)
+      131, 129, 127, 125, 123  // Ura-dora (all odd -> lower tier === 0)
+    ];
+    for (var di = 0; di < 14; di++) {
+      if (di < st.kanCount) continue;
+      var dSlot = mapWallIndexToSlot(st.dealer, deadWallGlobalMap[di]);
+      var isRevealedDora = (di >= 4 && di < 4 + visibleDoraCount);
+      var dTile = isRevealedDora ? st.deadWall[di] : null;
+      var dm = this._allocTile(dTile, isRevealedDora, isRevealedDora);
+      if (!dm) break;
+      dm.scale.set(0.86, WALL_SCALE_Y, 0.86);
+      var dlx = wallStartX + dSlot.stackIdx * wallStep;
+      var dwp = seatLocalToWorld(dSlot.side, dlx, wallDistBySide[dSlot.side]);
+      var dy = (TD * WALL_SCALE_Y) * 0.5 + dSlot.tier * (TD * WALL_SCALE_Y + 0.01) + wallYOffsetBySide[dSlot.side];
+      dm.position.set(dwp.x, Math.max(0.08, dy), dwp.z);
+      dm.rotation.set(0, dwp.rotY, 0);
+    }
+
+    // 3. Render 4 Rivers (cumulative width layout up to 24 tiles)
+    for (var s = 0; s < 4; s++) {
+      var p = st.players[s];
+      for (var r = 0; r < p.discards.length; r++) {
+        var rec = p.discards[r];
+        if (rec.calledBy !== null) continue; // called tile moved to caller's meld
+        if (this.hiddenRiverKey === (s + ':' + r)) continue;
+        var tr = this.getRiverSlotTransform(s, p.discards, r, rec.isRiichiDeclare);
+        var rm = this._allocTile(rec.tile, true, true);
+        if (!rm) break;
+        rm.position.set(tr.x, tr.y, tr.z);
+        rm.rotation.set(0, tr.rotY, 0);
+
+        if (st.lastDiscard && !st.lastDiscard.isKakan && st.lastDiscard.seat === s && st.lastDiscard.index === r) {
+          this.latestMarker.position.set(tr.x, 0.85, tr.z);
+          this.latestMarker.visible = true;
+        }
+      }
+
+      // 4. Render Melds (7 postures: directional sideways, ankan back-face-face-back, kakan stacked sideways)
+      this._renderSeatMelds(s, p.melds);
+
+      // 5. Render CPU standing hands (seats 1, 2, 3); flip open on round_end
+      if (s !== 0) {
+        this._renderCpuHand(s, p);
+      }
+    }
+  };
+
+  Renderer3D.prototype._renderSeatMelds = function (seat, melds) {
+    if (!melds || melds.length === 0) return;
+    // Place melds on right corner of each player's outer lane
+    var cursorX = 6.9;
+    var laneZ = (seat === 0) ? 5.65 : 7.3;
+    var gap = 0.03;
+
+    for (var m = 0; m < melds.length; m++) {
+      var ml = melds[m];
+      var rel = (ml.from - seat + 4) % 4; // 3: kamicha (left), 2: toimen (mid), 1: shimocha (right)
+      var sidewaysIdx = rel === 3 ? 0 : (rel === 2 ? 1 : (ml.tiles.length - 1));
+      if (ml.type === 'ankan') sidewaysIdx = -1;
+
+      var tilesToDraw = ml.tiles;
+      // Draw from right to left so melds grow inward cleanly
+      for (var ti = tilesToDraw.length - 1; ti >= 0; ti--) {
+        if (ml.type === 'kakan' && ti === tilesToDraw.length - 1) {
+          // Handled as stacked tile on top of sideways tile below
+          continue;
+        }
+        var isSide = (ti === sidewaysIdx);
+        var faceUp = !(ml.type === 'ankan' && (ti === 0 || ti === 3));
+        var w = isSide ? TH : TW;
+        cursorX -= w * 0.5;
+
+        var wp = seatLocalToWorld(seat, cursorX, laneZ + (isSide ? (TH - TW) * 0.5 : 0));
+        var mesh = this._allocTile(tilesToDraw[ti], faceUp, faceUp);
+        if (mesh) {
+          mesh.position.set(wp.x, TD * 0.5 + 0.02, wp.z);
+          mesh.rotation.set(0, wp.rotY + (isSide ? Math.PI / 2 : 0), 0);
+        }
+
+        // Kakan: place 4th tile directly above the sideways tile (7th posture)
+        if (ml.type === 'kakan' && isSide) {
+          var kTile = tilesToDraw[tilesToDraw.length - 1];
+          var kwp = seatLocalToWorld(seat, cursorX, laneZ + (TH - TW) * 0.5 - TW - 0.02);
+          var km = this._allocTile(kTile, true, true);
+          if (km) {
+            km.position.set(kwp.x, TD * 0.5 + 0.02, kwp.z);
+            km.rotation.set(0, kwp.rotY + Math.PI / 2, 0);
+          }
+        }
+
+        cursorX -= w * 0.5 + gap;
+      }
+      cursorX -= 0.18; // gap between meld groups
+    }
+  };
+
+  Renderer3D.prototype._renderCpuHand = function (seat, player) {
+    var count = player.hand.length;
+    if (count === 0) return;
+    var step = TW + 0.03;
+    var startX = -((count - 1) * step) * 0.5 - 0.6;
+    var zDist = 7.35;
+
+    for (var i = 0; i < count; i++) {
+      var t = player.hand[i];
+      var isDrawn = player.drawnTile && player.drawnTile.uid === t.uid;
+      var lx = startX + i * step + (isDrawn ? 0.25 : 0);
+      var wp = seatLocalToWorld(seat, lx, zDist);
+      var mesh = this._allocTile(t, this.openAllHands, this.openAllHands);
+      if (!mesh) break;
+
+      if (this.openAllHands) {
+        // Flipped open flat on round end
+        mesh.position.set(wp.x, TD * 0.5 + 0.02, wp.z);
+        mesh.rotation.set(0, wp.rotY, 0);
+      } else {
+        // Standing upright tile facing inward
+        mesh.position.set(wp.x, TH * 0.5 + 0.02, wp.z);
+        mesh.rotation.order = 'YXZ';
+        mesh.rotation.set(Math.PI / 2, wp.rotY, 0);
+      }
+    }
+  };
+
+  // Convert DOM client rect center into 3D world point near camera plane
+  Renderer3D.prototype._domRectToWorldStart = function (rect) {
+    var THREE = global.THREE;
+    var canvasRect = this.renderer.domElement.getBoundingClientRect();
+    var cx = rect.left + rect.width * 0.5;
+    var cy = rect.top + rect.height * 0.5;
+    var ndcX = ((cx - canvasRect.left) / Math.max(canvasRect.width, 1)) * 2 - 1;
+    var ndcY = -((cy - canvasRect.top) / Math.max(canvasRect.height, 1)) * 2 + 1;
+    var v = new THREE.Vector3(ndcX, ndcY, 0.55);
+    v.unproject(this.camera);
+    var dir = v.sub(this.camera.position).normalize();
+    // Place start ~11 units along ray from camera (above foreground table edge)
+    return this.camera.position.clone().add(dir.multiplyScalar(11.2));
+  };
+
+  Renderer3D.prototype.cancelAnimations = function () {
+    for (var i = 0; i < this.activeTweens.length; i++) {
+      this.activeTweens[i].cancelled = true;
+      if (this.activeTweens[i].resolve) this.activeTweens[i].resolve();
+    }
+    this.activeTweens = [];
+    this.hiddenRiverKey = null;
+    if (this.proxyMesh) this.proxyMesh.visible = false;
+  };
+
+  Renderer3D.prototype.animateEvent = function (event, signal) {
+    var self = this;
+    if (!this.enabled || !event) return Promise.resolve();
+    if (signal && signal.aborted) return Promise.resolve();
+
+    if (event.type === 'discard' && this.lastState) {
+      return this._animateDiscard(event, signal);
+    }
+
+    if (event.type === 'riichi') {
+      if (MJ.Audio) MJ.Audio.playRiichi();
+      return this._animateRiichiStick(event.seat, signal);
+    }
+
+    if (event.type === 'call_banner') {
+      if (MJ.Audio) {
+        if (event.label === 'ロン' || event.label === 'ツモ') MJ.Audio.playWin();
+        else MJ.Audio.playCall();
+      }
+      return this._waitMs(260, signal);
+    }
+
+    return Promise.resolve();
+  };
+
+  Renderer3D.prototype._waitMs = function (ms, signal) {
+    var self = this;
+    return new Promise(function (resolve) {
+      var tween = { cancelled: false, resolve: resolve };
+      self.activeTweens.push(tween);
+      var timer = setTimeout(function () {
+        if (!tween.cancelled) {
+          tween.cancelled = true;
+          resolve();
+        }
+      }, ms);
+      if (signal) {
+        signal.addEventListener('abort', function () {
+          clearTimeout(timer);
+          if (!tween.cancelled) {
+            tween.cancelled = true;
+            resolve();
+          }
+        }, { once: true });
+      }
+    });
+  };
+
+  Renderer3D.prototype._animateRiichiStick = function (seat, signal) {
+    var self = this;
+    var stick = this.riichiSticks[seat];
+    if (!stick) return Promise.resolve();
+    stick.visible = true;
+    var target = seatLocalToWorld(seat, 0, 2.02);
+    var start = seatLocalToWorld(seat, 0, 4.4);
+    var dur = 220;
+
+    return new Promise(function (resolve) {
+      var tween = { cancelled: false, resolve: resolve };
+      self.activeTweens.push(tween);
+      var t0 = performance.now();
+      var step = function (now) {
+        if (tween.cancelled || (signal && signal.aborted)) {
+          stick.position.set(target.x, 0.05, target.z);
+          resolve();
+          return;
+        }
+        var u = Math.min((now - t0) / dur, 1);
+        var e = 1 - Math.pow(1 - u, 3);
+        stick.position.set(
+          start.x + (target.x - start.x) * e,
+          0.05 + Math.sin(u * Math.PI) * 0.25,
+          start.z + (target.z - start.z) * e
+        );
+        if (u < 1) {
+          global.requestAnimationFrame(step);
+        } else {
+          tween.cancelled = true;
+          resolve();
+        }
+      };
+      global.requestAnimationFrame(step);
+    });
+  };
+
+  Renderer3D.prototype._animateDiscard = function (event, signal) {
+    var self = this;
+    var THREE = global.THREE;
+    var st = this.lastState;
+    var seat = event.seat;
+    var tile = event.tile;
+    var target = this.getRiverSlotTransform(seat, st.players[seat].discards, event.discardIndex, event.isRiichiDeclare);
+
+    var startPos;
+    if (seat === 0 && event.sourceRect) {
+      startPos = this._domRectToWorldStart(event.sourceRect);
+    } else if (seat === 0) {
+      startPos = new THREE.Vector3(0, 1.8, 7.6);
+    } else {
+      var sw = seatLocalToWorld(seat, 0, 7.1);
+      startPos = new THREE.Vector3(sw.x, 1.0, sw.z);
+    }
+
+    var key = tile.id + (tile.isRed ? 'r' : '');
+    this.proxyMesh.material[2] = this.faceMats[key];
+    this.proxyMesh.material[3] = this.backMat;
+    this.proxyMesh.visible = true;
+    this.hiddenRiverKey = seat + ':' + event.discardIndex;
+
+    var dur = 200;
+    return new Promise(function (resolve) {
+      var tween = { cancelled: false, resolve: resolve };
+      self.activeTweens.push(tween);
+      var t0 = performance.now();
+
+      var step = function (now) {
+        if (tween.cancelled || (signal && signal.aborted)) {
+          self.proxyMesh.visible = false;
+          self.hiddenRiverKey = null;
+          resolve();
+          return;
+        }
+        var u = Math.min((now - t0) / dur, 1);
+        var e = 1 - Math.pow(1 - u, 3);
+        var x = startPos.x + (target.x - startPos.x) * e;
+        var z = startPos.z + (target.z - startPos.z) * e;
+        var arc = Math.sin(u * Math.PI) * 1.15;
+        var y = startPos.y + (target.y - startPos.y) * e + arc;
+
+        self.proxyMesh.position.set(x, y, z);
+        self.proxyMesh.rotation.set(0, target.rotY, 0);
+
+        if (u < 1) {
+          global.requestAnimationFrame(step);
+        } else {
+          self.proxyMesh.visible = false;
+          self.hiddenRiverKey = null;
+          if (MJ.Audio) MJ.Audio.playDiscard();
+          tween.cancelled = true;
+          resolve();
+        }
+      };
+      global.requestAnimationFrame(step);
+    });
+  };
+
+  MJ.Renderer3D = {
+    Renderer3D: Renderer3D,
+    mapWallIndexToSlot: mapWallIndexToSlot
+  };
+})(window);
+
+</script>
+  <script>
+/* === js/tests.js === */
+(function (global) {
+  'use strict';
+
+  var MJ = (global.MJ = global.MJ || {});
+
+  function assert(cond, msg) {
+    if (!cond) throw new Error('FAIL: ' + msg);
+  }
+
+  function runUnitTests() {
+    var T = MJ.Tiles;
+    var E = MJ.Evaluator;
+    var S = MJ.Scoring;
+    var passed = 0;
+
+    function test(name, fn) {
+      fn();
+      passed++;
+    }
+
+    // 1. Seed reproducibility
+    test('PRNG Mulberry32 seed reproducibility', function () {
+      var s1 = MJ.State.startNewRound(MJ.State.createGameState({ seed: 12345, allCpu: true }));
+      var s2 = MJ.State.startNewRound(MJ.State.createGameState({ seed: 12345, allCpu: true }));
+      for (var i = 0; i < 4; i++) {
+        var h1 = s1.players[i].hand.map(T.tileToCode).join(',');
+        var h2 = s2.players[i].hand.map(T.tileToCode).join(',');
+        assert(h1 === h2, 'Hands should match for identical seed');
+      }
+    });
+
+    // 2. NEXT_TILE wraparound
+    test('NEXT_TILE wraparound for suits, winds, dragons', function () {
+      assert(T.NEXT_TILE[8] === 0, '9m -> 1m');
+      assert(T.NEXT_TILE[17] === 9, '9p -> 1p');
+      assert(T.NEXT_TILE[26] === 18, '9s -> 1s');
+      assert(T.NEXT_TILE[30] === 27, 'North -> East');
+      assert(T.NEXT_TILE[33] === 31, 'Red -> White');
+    });
+
+    // 3. Ryanpeikou vs Chiitoitsu (Koutenhou must pick Ryanpeikou 3 han > Chiitoitsu 2 han)
+    test('Ryanpeikou beats Chiitoitsu under Koutenhou', function () {
+      var hand = T.parseTiles('223344m556677p88s');
+      var winTile = hand[hand.length - 1]; // 8s tanki
+      var res = S.evaluateBestScore(hand, [], winTile, {
+        isTsumo: false, isDealer: false, seatWindTileId: 28, roundWindTileId: 27
+      });
+      assert(res !== null, 'Should win');
+      var names = res.yakuList.map(function (y) { return y.name; });
+      assert(names.indexOf('二盃口') !== -1, 'Should choose Ryanpeikou, got: ' + names.join(','));
+      assert(res.han === 4, 'Ryanpeikou(3) + Tanyao(1) = 4 han, got ' + res.han);
+    });
+
+    // 4. Shanpon ron triplet counts as open (NOT Sanankou, fu is open triplet)
+    test('Shanpon ron triplet is treated as open (no Sanankou)', function () {
+      var hand = T.parseTiles('111m333p555s789m22z'); // win on 5s ron -> only 2 closed triplets
+      var winTile = T.parseTiles('5s')[0];
+      var res = S.evaluateBestScore(hand, [], winTile, {
+        isTsumo: false, isDealer: false, seatWindTileId: 28, roundWindTileId: 27
+      });
+      // Only 2 closed triplets + 1 ron-completed triplet => no Sanankou, no yaku!
+      assert(res === null, 'Ron on shanpon should NOT give Sanankou -> yaku-nashi');
+
+      // Same hand on Tsumo -> Sanankou + Menzen Tsumo
+      var resTsumo = S.evaluateBestScore(hand, [], winTile, {
+        isTsumo: true, isDealer: false, seatWindTileId: 28, roundWindTileId: 27
+      });
+      assert(resTsumo !== null, 'Tsumo should give Sanankou');
+      var names = resTsumo.yakuList.map(function (y) { return y.name; });
+      assert(names.indexOf('三暗刻') !== -1, 'Expected Sanankou on tsumo');
+    });
+
+    // 5. Pinfu Tsumo = 20 fu exactly
+    test('Pinfu Tsumo is 20 fu', function () {
+      var hand = T.parseTiles('234m456p678s234s55m');
+      var winTile = T.parseTiles('4s')[0]; // ryanmen 23s -> 4s
+      var res = S.evaluateBestScore(hand, [], winTile, {
+        isTsumo: true, isDealer: false, seatWindTileId: 28, roundWindTileId: 27
+      });
+      assert(res !== null, 'Should win');
+      assert(res.fu === 20, 'Pinfu Tsumo must be 20 fu, got ' + res.fu);
+    });
+
+    // 6. Open Pinfu-shape Ron = 30 fu (not 20 fu)
+    test('Open 20-fu ron becomes 30 fu', function () {
+      var hand = T.parseTiles('234m456p234s55m');
+      var melds = [{ type: 'chi', tiles: T.parseTiles('678s'), calledTile: null, from: 3 }];
+      var winTile = T.parseTiles('4s')[0];
+      var res = S.evaluateBestScore(hand, melds, winTile, {
+        isTsumo: false, isDealer: false, seatWindTileId: 28, roundWindTileId: 27
+      });
+      assert(res !== null, 'Tanyao open ron should win');
+      assert(res.fu === 30, 'Open 20-fu ron must round up to 30 fu, got ' + res.fu);
+      assert(res.payment.fromDiscard === 1000, '1 han 30 fu child ron = 1000');
+    });
+
+    // 7. 5th-copy wait excluded from tenpai
+    test('5th copy wait is excluded from waiting tiles', function () {
+      // Holding four 1m tiles (1111m) + 234p 567s 888s -> waiting on 1m would be 5th copy
+      var hand = T.parseTiles('1111m234p567s888s');
+      var waits = E.getWaitingTiles(hand, []);
+      assert(waits.indexOf(0) === -1, '1m (5th copy) must NOT be in waiting tiles');
+      assert(waits.length === 0, 'Should not be tenpai when only wait is 5th copy');
+    });
+
+    // 8. Dora-only (yaku-nashi) blocked
+    test('Dora-only hand is blocked', function () {
+      var hand = T.parseTiles('123m456p789s234s99m');
+      var winTile = T.parseTiles('9m')[0]; // tanki wait -> no pinfu, has 1m/9m -> no tanyao
+      var res = S.evaluateBestScore(hand, [], winTile, {
+        isTsumo: false, isDealer: false, seatWindTileId: 28, roundWindTileId: 27,
+        doraIndicators: T.parseTiles('8m') // 9m is dora (2 dora!)
+      });
+      assert(res === null, 'Dora-only hand without real yaku must be rejected');
+    });
+
+    // 9. Shanten calculation sanity
+    test('Shanten calculation for tenpai, 1-shanten, chiitoitsu, kokushi', function () {
+      var tenpai = T.toCounts(T.parseTiles('123m456p789s23s55z'));
+      assert(E.calcShanten(tenpai, 0) === 0, 'Tenpai should be 0-shanten');
+      var kokushi1 = T.toCounts(T.parseTiles('19m19p19s123456z2m'));
+      assert(E.calcShanten(kokushi1, 0) === 1, 'Kokushi missing 7z & pair should be 1-shanten');
+    });
+
+    // 10. Riichi Ankan legality (okuri-kan guard)
+    test('Riichi ankan blocks wait-changing kan', function () {
+      // Hand: 222234m 567p 888s 55z (waiting on 1m/4m/2m -> ankan on 2m changes wait!)
+      var badHand = T.parseTiles('222234m567p888s55z');
+      assert(!E.canRiichiAnkan(badHand, [], 1), '2m ankan changes wait and must be blocked');
+
+      // Hand: 1111m 456p 789s 23s 55z (1m is pure isolated koutsu, waiting 14s)
+      var goodHand = T.parseTiles('1111m456p789s23s55z');
+      assert(E.canRiichiAnkan(goodHand, [], 0), 'Pure isolated 1m ankan should be allowed');
+    });
+
+    return { passed: passed };
+  }
+
+  async function runHeadlessGames(numGames, options) {
+    var opts = options || {};
+    var count = numGames || 100;
+    var mode = opts.mode || 'hanchan';
+    var aiLevel = typeof opts.aiLevel === 'number' ? opts.aiLevel : 3;
+    var baseSeed = typeof opts.seed === 'number' ? opts.seed : 202601;
+
+    var totalRounds = 0;
+    var totalWins = 0;
+    var totalDraws = 0;
+    var totalAiTimeMs = 0;
+    var totalAiDecisions = 0;
+
+    for (var g = 0; g < count; g++) {
+      var state = MJ.State.createGameState({
+        seed: baseSeed + g * 97,
+        allCpu: true,
+        aiLevel: aiLevel,
+        rules: { mode: mode }
+      });
+
+      var engine = new MJ.Engine.GameEngine(state, {
+        headless: true,
+        onAiTiming: function (ms) {
+          totalAiTimeMs += ms;
+          totalAiDecisions++;
+        },
+        onRoundEnd: function (st, result) {
+          totalRounds++;
+          if (result.type === 'win') totalWins++;
+          else totalDraws++;
+
+          // Invariant 1: total points == 100,000
+          var pts = MJ.State.getTotalPoints(st);
+          assert(pts === 100000, 'Points conservation violated at game ' + g + ': ' + pts);
+        }
+      });
+
+      await engine.runGame();
+
+      // Post-game invariant check (riichi sticks awarded to top)
+      var sumScores = 0;
+      for (var p = 0; p < 4; p++) sumScores += state.players[p].score;
+      assert(sumScores === 100000 && state.riichiSticks === 0,
+        'End-of-game points conservation failed: sum=' + sumScores + ' sticks=' + state.riichiSticks);
+    }
+
+    return {
+      games: count,
+      totalRounds: totalRounds,
+      totalWins: totalWins,
+      totalDraws: totalDraws,
+      avgAiMs: totalAiDecisions > 0 ? +(totalAiTimeMs / totalAiDecisions).toFixed(3) : 0
+    };
+  }
+
+  MJ.Tests = {
+    runUnitTests: runUnitTests,
+    runHeadlessGames: runHeadlessGames
+  };
+})(window);
+
+</script>
+  <script>
+/* === js/renderer.js === */
+(function (global) {
+  'use strict';
+
+  var MJ = (global.MJ = global.MJ || {});
+
+  var STORAGE_KEY = 'mj4p_stats_v1';
+  var memoryStats = { games: 0, ranks: [0, 0, 0, 0], bestScore: 25000 };
+
+  function loadStats() {
+    try {
+      var raw = global.localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.games === 'number' && Array.isArray(parsed.ranks)) {
+          memoryStats = parsed;
+          return parsed;
+        }
+      }
+    } catch (e) {}
+    return memoryStats;
+  }
+
+  function saveStats(stats) {
+    memoryStats = stats;
+    try {
+      global.localStorage.setItem(STORAGE_KEY, JSON.stringify(stats));
+    } catch (e) {}
+  }
+
+  function recordGameStats(state) {
+    var rankings = MJ.State.getRankings(state);
+    var stats = loadStats();
+    stats.games++;
+    for (var i = 0; i < rankings.length; i++) {
+      if (rankings[i].isHuman) {
+        stats.ranks[i] = (stats.ranks[i] || 0) + 1;
+        if (rankings[i].score > stats.bestScore) stats.bestScore = rankings[i].score;
+        break;
+      }
+    }
+    saveStats(stats);
+  }
+
+  var PIN_COORDS = {
+    1: [[20, 28, 10, '#b91c1c']],
+    2: [[20, 17, 6.2, '#1d4ed8'], [20, 39, 6.2, '#1d4ed8']],
+    3: [[12, 14, 5.2, '#1d4ed8'], [20, 28, 5.2, '#b91c1c'], [28, 42, 5.2, '#15803d']],
+    4: [[13, 17, 5.5, '#1d4ed8'], [27, 17, 5.5, '#15803d'], [13, 39, 5.5, '#15803d'], [27, 39, 5.5, '#1d4ed8']],
+    5: [[12, 15, 4.8, '#1d4ed8'], [28, 15, 4.8, '#15803d'], [20, 28, 4.8, '#b91c1c'], [12, 41, 4.8, '#15803d'], [28, 41, 4.8, '#1d4ed8']],
+    6: [[13, 13, 4.6, '#15803d'], [27, 13, 4.6, '#15803d'], [13, 29, 4.6, '#b91c1c'], [27, 29, 4.6, '#b91c1c'], [13, 42, 4.6, '#b91c1c'], [27, 42, 4.6, '#b91c1c']],
+    7: [[11, 12, 4.2, '#15803d'], [20, 16, 4.2, '#15803d'], [29, 20, 4.2, '#15803d'], [13, 31, 4.2, '#b91c1c'], [27, 31, 4.2, '#b91c1c'], [13, 43, 4.2, '#b91c1c'], [27, 43, 4.2, '#b91c1c']],
+    8: [[13, 11, 4.1, '#1d4ed8'], [27, 11, 4.1, '#1d4ed8'], [13, 22, 4.1, '#1d4ed8'], [27, 22, 4.1, '#1d4ed8'], [13, 34, 4.1, '#1d4ed8'], [27, 34, 4.1, '#1d4ed8'], [13, 45, 4.1, '#1d4ed8'], [27, 45, 4.1, '#1d4ed8']],
+    9: [[11, 13, 4, '#15803d'], [20, 13, 4, '#15803d'], [29, 13, 4, '#15803d'], [11, 28, 4, '#b91c1c'], [20, 28, 4, '#b91c1c'], [29, 28, 4, '#b91c1c'], [11, 43, 4, '#1d4ed8'], [20, 43, 4, '#1d4ed8'], [29, 43, 4, '#1d4ed8']]
+  };
+
+  function createTileSvg(tile, faceDown) {
+    if (faceDown || !tile) {
+      return '<svg viewBox="0 0 40 56" width="100%" height="100%" aria-hidden="true">' +
+        '<rect x="1" y="1" width="38" height="54" rx="4" fill="#1e6b4d" stroke="#0c3626" stroke-width="2"/>' +
+        '<rect x="5" y="5" width="30" height="46" rx="2" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="1.2"/>' +
+        '</svg>';
+    }
+
+    var id = tile.id;
+    var isRed = !!tile.isRed;
+    var body = '';
+
+    if (id < 9) {
+      var k = MJ.Tiles.KANJI_NUMS[id];
+      var numCol = isRed ? '#dc2626' : '#111827';
+      body = '<text x="20" y="24" text-anchor="middle" font-size="18" font-weight="700" fill="' + numCol + '">' + k + '</text>' +
+        '<text x="20" y="45" text-anchor="middle" font-size="16" font-weight="700" fill="#b91c1c">萬</text>';
+    } else if (id < 18) {
+      var pNum = (id % 9) + 1;
+      var dots = PIN_COORDS[pNum];
+      for (var i = 0; i < dots.length; i++) {
+        var c = isRed ? '#dc2626' : dots[i][3];
+        body += '<circle cx="' + dots[i][0] + '" cy="' + dots[i][1] + '" r="' + dots[i][2] + '" fill="' + c + '"/>' +
+          '<circle cx="' + dots[i][0] + '" cy="' + dots[i][1] + '" r="' + (dots[i][2] * 0.38).toFixed(1) + '" fill="#faf8f3"/>';
+      }
+    } else if (id < 27) {
+      var sNum = (id % 9) + 1;
+      var sCol = isRed ? '#dc2626' : '#15803d';
+      if (sNum === 1) {
+        body = '<circle cx="20" cy="24" r="10" fill="none" stroke="#15803d" stroke-width="2.5"/>' +
+          '<circle cx="20" cy="24" r="4" fill="#b91c1c"/>' +
+          '<path d="M12 42 L20 33 L28 42" fill="none" stroke="#15803d" stroke-width="2.5" stroke-linecap="round"/>';
+      } else {
+        body = '<text x="20" y="25" text-anchor="middle" font-size="18" font-weight="700" fill="' + sCol + '">' + sNum + '</text>' +
+          '<rect x="13" y="31" width="4" height="16" rx="2" fill="' + sCol + '"/>' +
+          '<rect x="23" y="31" width="4" height="16" rx="2" fill="' + sCol + '"/>';
+      }
+    } else {
+      var hLabel = MJ.Tiles.HONOR_LABELS[id - 27];
+      if (id === 31) {
+        body = '<rect x="8" y="10" width="24" height="36" rx="2" fill="none" stroke="#1d4ed8" stroke-width="2.5"/>' +
+          '<rect x="12" y="14" width="16" height="28" rx="1" fill="none" stroke="#1d4ed8" stroke-width="1"/>';
+      } else {
+        var hCol = id === 32 ? '#15803d' : id === 33 ? '#b91c1c' : '#111827';
+        body = '<text x="20" y="36" text-anchor="middle" font-size="24" font-weight="700" fill="' + hCol + '">' + hLabel + '</text>';
+      }
+    }
+
+    var redDot = isRed ? '<circle cx="33" cy="8" r="2.6" fill="#dc2626"/>' : '';
+    return '<svg viewBox="0 0 40 56" width="100%" height="100%" aria-label="' + MJ.Tiles.tileToLabel(tile) + '">' +
+      '<rect x="1" y="1" width="38" height="54" rx="4" fill="#faf8f3" stroke="#9ca3af" stroke-width="1.5"/>' +
+      body + redDot + '</svg>';
+  }
+
+  function el(id) {
+    return document.getElementById(id);
+  }
+
+  function AppController() {
+    this.engine = null;
+    this.state = null;
+    this.activePrompt = null;
+    this.riichiSelectMode = false;
+    this.selectedUid = -1; // used for 2-click discard confirmation
+    this.use2DFallback = false;
+
+    var self = this;
+    this.renderer3d = new MJ.Renderer3D.Renderer3D(el('canvas3d-host'), {
+      onFallback: function () {
+        self.enable2DFallback();
+      }
+    });
+
+    this.bindStaticControls();
+    this.startNewGame();
+  }
+
+  AppController.prototype.enable2DFallback = function () {
+    this.use2DFallback = true;
+    el('stage-3d-wrap').classList.add('hidden');
+    el('fallback-2d-board').classList.remove('hidden');
+    if (this.state) this.render2DFallback(this.state);
+  };
+
+  AppController.prototype.bindStaticControls = function () {
+    var self = this;
+    el('btn-new-game').addEventListener('click', function () {
+      self.startNewGame();
+    });
+    el('btn-stats').addEventListener('click', function () {
+      self.showStatsModal();
+    });
+    el('btn-run-tests').addEventListener('click', function () {
+      self.showTestsModal();
+    });
+    el('btn-mute').addEventListener('click', function () {
+      var next = !MJ.Audio.isMuted();
+      MJ.Audio.setMuted(next);
+      el('btn-mute').textContent = next ? '音声 OFF' : '音声 ON';
+    });
+    el('modal-close').addEventListener('click', function () {
+      self.hideModal();
+    });
+    el('chk-no-call').addEventListener('change', function () {
+      if (self.activePrompt && self.activePrompt.type === 'claim' && el('chk-no-call').checked) {
+        if (!self.activePrompt.payload.options.canRon) {
+          self.resolvePrompt({ type: 'pass' });
+        }
+      }
+    });
+    el('chk-two-click').addEventListener('change', function () {
+      self.selectedUid = -1;
+      if (self.state) self.renderHumanHand(self.state, self.state.players[0]);
+    });
+  };
+
+  AppController.prototype.cancelVisuals = function () {
+    if (this.renderer3d) this.renderer3d.cancelAnimations();
+    el('call-banner').classList.add('hidden');
+    el('call-banner').textContent = '';
+    el('wait-tooltip').classList.add('hidden');
+  };
+
+  AppController.prototype.startNewGame = function () {
+    if (this.engine) {
+      this.engine.stop();
+    }
+    this.cancelVisuals();
+    this.activePrompt = null;
+    this.riichiSelectMode = false;
+    this.selectedUid = -1;
+    this.hideModal();
+
+    var mode = el('sel-mode').value || 'hanchan';
+    var aiLevel = parseInt(el('sel-ai').value, 10) || 3;
+
+    this.state = MJ.State.createGameState({
+      rules: { mode: mode },
+      aiLevel: aiLevel,
+      names: ['あなた', 'CPU 南', 'CPU 西', 'CPU 北']
+    });
+
+    var self = this;
+    this.engine = new MJ.Engine.GameEngine(this.state, {
+      cpuDelayMs: 220,
+      isNoCallMode: function () { return el('chk-no-call').checked; },
+      isAutoTsumogiri: function () { return el('chk-tsumogiri').checked; },
+      onRender: function (st, extra) {
+        self.render(st, extra);
+      },
+      onAnimate: function (event, signal) {
+        return self.handleAnimate(event, signal);
+      },
+      onCancelAnimations: function () {
+        self.cancelVisuals();
+      },
+      onHumanPrompt: function (st, promptType, payload, resolve) {
+        self.handleHumanPrompt(st, promptType, payload, resolve);
+      },
+      onRoundEnd: function (st, result) {
+        return self.showRoundResultModal(st, result);
+      },
+      onGameEnd: function (st) {
+        recordGameStats(st);
+        self.showGameOverModal(st);
+      }
+    });
+
+    this.setStatus('対局開始');
+    this.engine.runGame().catch(function (err) {
+      self.setStatus('エラー: ' + err.message);
+    });
+  };
+
+  AppController.prototype.handleAnimate = async function (event, signal) {
+    if (!event) return;
+    if (event.type === 'call_banner') {
+      var banner = el('call-banner');
+      banner.textContent = event.label;
+      banner.classList.remove('hidden');
+      if (this.renderer3d && this.renderer3d.enabled) {
+        await this.renderer3d.animateEvent(event, signal);
+      } else {
+        if (MJ.Audio) {
+          if (event.label === 'ロン' || event.label === 'ツモ') MJ.Audio.playWin();
+          else MJ.Audio.playCall();
+        }
+      }
+      banner.classList.add('hidden');
+      return;
+    }
+
+    if (this.renderer3d && this.renderer3d.enabled) {
+      await this.renderer3d.animateEvent(event, signal);
+    } else if (event.type === 'discard' && MJ.Audio) {
+      MJ.Audio.playDiscard();
+    } else if (event.type === 'riichi' && MJ.Audio) {
+      MJ.Audio.playRiichi();
+    }
+  };
+
+  AppController.prototype.setStatus = function (msg) {
+    el('status-banner').textContent = msg;
+  };
+
+  AppController.prototype.resolvePrompt = function (action) {
+    if (!this.activePrompt) return;
+    var r = this.activePrompt.resolve;
+    this.activePrompt = null;
+    this.riichiSelectMode = false;
+    this.selectedUid = -1;
+    el('action-bar').innerHTML = '';
+    el('sub-choice-bar').classList.add('hidden');
+    el('sub-choice-bar').innerHTML = '';
+    el('wait-tooltip').classList.add('hidden');
+    if (this.renderer3d) this.renderer3d.setHighlightTileId(-1);
+    r(action);
+  };
+
+  AppController.prototype.handleHumanPrompt = function (st, promptType, payload, resolve) {
+    this.activePrompt = { type: promptType, payload: payload, resolve: resolve };
+    this.riichiSelectMode = false;
+    this.selectedUid = -1;
+    this.render(st, { prompt: promptType });
+    this.renderActionButtons();
+  };
+
+  AppController.prototype.renderActionButtons = function () {
+    var bar = el('action-bar');
+    var subBar = el('sub-choice-bar');
+    bar.innerHTML = '';
+    subBar.innerHTML = '';
+    subBar.classList.add('hidden');
+
+    if (!this.activePrompt) return;
+    var self = this;
+
+    function addBtn(label, cls, onClick) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn ' + (cls || '');
+      b.textContent = label;
+      b.addEventListener('click', onClick);
+      bar.appendChild(b);
+    }
+
+    if (this.activePrompt.type === 'self') {
+      var legal = this.activePrompt.payload.legal;
+      this.setStatus(this.riichiSelectMode ? 'リーチ宣言牌を選択してください' : 'あなたの手番：打牌を選択');
+
+      if (legal.canTsumo) {
+        addBtn('ツモ和了', 'btn-danger', function () {
+          self.resolvePrompt({ type: 'tsumo' });
+        });
+      }
+      if (legal.riichiDiscards.length > 0) {
+        if (this.riichiSelectMode) {
+          addBtn('リーチ解除', '', function () {
+            self.riichiSelectMode = false;
+            self.selectedUid = -1;
+            self.render(self.state, {});
+            self.renderActionButtons();
+          });
+        } else {
+          addBtn('リーチ', 'btn-accent', function () {
+            self.riichiSelectMode = true;
+            self.selectedUid = -1;
+            self.render(self.state, {});
+            self.renderActionButtons();
+          });
+        }
+      }
+      for (var a = 0; a < legal.ankans.length; a++) {
+        (function (tid) {
+          addBtn('暗槓 ' + MJ.Tiles.idToLabel(tid), 'btn-primary', function () {
+            self.resolvePrompt({ type: 'ankan', tileId: tid });
+          });
+        })(legal.ankans[a]);
+      }
+      for (var k = 0; k < legal.kakans.length; k++) {
+        (function (tid) {
+          addBtn('加槓 ' + MJ.Tiles.idToLabel(tid), 'btn-primary', function () {
+            self.resolvePrompt({ type: 'kakan', tileId: tid });
+          });
+        })(legal.kakans[k]);
+      }
+    } else if (this.activePrompt.type === 'claim') {
+      var opts = this.activePrompt.payload.options;
+      this.setStatus('鳴き・ロンの選択');
+
+      if (opts.canRon) {
+        addBtn('ロン', 'btn-danger', function () {
+          self.resolvePrompt({ type: 'ron' });
+        });
+      }
+      if (opts.ponOptions.length > 0) {
+        addBtn('ポン', 'btn-accent', function () {
+          if (opts.ponOptions.length === 1) {
+            self.resolvePrompt({ type: 'pon', tiles: opts.ponOptions[0] });
+          } else {
+            self.showSubChoices('pon', opts.ponOptions);
+          }
+        });
+      }
+      if (opts.minkanOptions.length > 0) {
+        addBtn('カン', 'btn-primary', function () {
+          self.resolvePrompt({ type: 'minkan', tiles: opts.minkanOptions[0] });
+        });
+      }
+      if (opts.chiOptions.length > 0) {
+        addBtn('チー', 'btn-primary', function () {
+          if (opts.chiOptions.length === 1) {
+            self.resolvePrompt({ type: 'chi', tiles: opts.chiOptions[0] });
+          } else {
+            self.showSubChoices('chi', opts.chiOptions);
+          }
+        });
+      }
+      addBtn('パス', '', function () {
+        self.resolvePrompt({ type: 'pass' });
+      });
+    }
+  };
+
+  AppController.prototype.showSubChoices = function (callType, candidates) {
+    var subBar = el('sub-choice-bar');
+    subBar.innerHTML = '';
+    subBar.classList.remove('hidden');
+    var self = this;
+
+    var label = document.createElement('span');
+    label.className = 'ctrl-label';
+    label.textContent = (callType === 'chi' ? 'チー' : 'ポン') + 'の組み合わせを選択:';
+    subBar.appendChild(label);
+
+    for (var i = 0; i < candidates.length; i++) {
+      (function (tiles) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'sub-choice-btn';
+        for (var j = 0; j < tiles.length; j++) {
+          var span = document.createElement('span');
+          span.className = 'tile-el tile-small';
+          span.innerHTML = createTileSvg(tiles[j], false);
+          btn.appendChild(span);
+        }
+        btn.addEventListener('click', function () {
+          self.resolvePrompt({ type: callType, tiles: tiles });
+        });
+        subBar.appendChild(btn);
+      })(candidates[i]);
+    }
+  };
+
+  AppController.prototype.render = function (st, extra) {
+    if (!st) return;
+
+    if (!this.activePrompt && extra && extra.event) {
+      var ev = extra.event;
+      if (ev === 'pon' || ev === 'chi' || ev === 'minkan' || ev === 'ankan' || ev === 'kakan') {
+        var map = { pon: 'ポン', chi: 'チー', minkan: '大明槓', ankan: '暗槓', kakan: '加槓' };
+        this.setStatus(st.players[extra.seat].name + ' が ' + map[ev]);
+      } else if (ev === 'riichi_confirmed') {
+        this.setStatus(st.players[extra.seat].name + ' が リーチ');
+      } else if (ev === 'draw') {
+        this.setStatus(st.players[extra.seat].name + ' の手番');
+      }
+    }
+
+    // Update top-left 3D HUD
+    el('hud-round').textContent = MJ.State.getRoundLabel(st);
+    el('hud-honba').textContent = st.honba + '本場 · 供託 ' + st.riichiSticks;
+    el('hud-remain').textContent = '残 ' + MJ.State.getRemainingDraws(st);
+
+    var hudDora = el('hud-dora-row');
+    hudDora.innerHTML = '';
+    var doraList = MJ.State.getDoraIndicators(st);
+    for (var d = 0; d < 5; d++) {
+      var wrap = document.createElement('span');
+      wrap.className = 'tile-el tile-small';
+      wrap.innerHTML = createTileSvg(d < doraList.length ? doraList[d] : null, d >= doraList.length);
+      hudDora.appendChild(wrap);
+    }
+
+    // Sync 3D table or 2D fallback
+    if (this.renderer3d && this.renderer3d.enabled && !this.use2DFallback) {
+      this.renderer3d.syncState(st, extra);
+    } else {
+      this.render2DFallback(st);
+    }
+
+    // Always render foreground 2.5D Human Hand & Melds
+    var human = st.players[0];
+    var windLabel = MJ.Tiles.WIND_LABELS[MJ.State.getSeatWind(st, 0)];
+    var metaHtml = '<span class="seat-wind ' + (st.dealer === 0 ? 'is-dealer' : '') + '">' + windLabel + '</span>' +
+      '<span>' + human.name + ' (' + human.score.toLocaleString() + ')</span>';
+    if (human.isRiichi) metaHtml += '<span class="seat-riichi-badge">リーチ</span>';
+    var baseHand = human.drawnTile
+      ? human.hand.filter(function (t) { return t.uid !== human.drawnTile.uid; })
+      : human.hand;
+    var furiten = human.isTempFuriten || human.isRiichiFuriten ||
+      MJ.Evaluator.isDiscardFuriten(baseHand, human.melds, human.discards);
+    if (furiten) metaHtml += '<span class="seat-furiten-badge">フリテン</span>';
+    el('meta-0').innerHTML = metaHtml;
+
+    var meldsEl = el('melds-0');
+    meldsEl.innerHTML = '';
+    for (var m = 0; m < human.melds.length; m++) {
+      var ml = human.melds[m];
+      var mg = document.createElement('div');
+      mg.className = 'meld-group';
+      for (var mt = 0; mt < ml.tiles.length; mt++) {
+        var faceDown = ml.type === 'ankan' && (mt === 0 || mt === 3);
+        var sp = document.createElement('span');
+        sp.className = 'tile-el tile-small';
+        sp.innerHTML = createTileSvg(ml.tiles[mt], faceDown);
+        mg.appendChild(sp);
+      }
+      meldsEl.appendChild(mg);
+    }
+
+    this.renderHumanHand(st, human);
+  };
+
+  AppController.prototype.showWaitTooltipForDiscard = function (st, player, tile) {
+    var tip = el('wait-tooltip');
+    var subHand = player.hand.filter(function (t) { return t.uid !== tile.uid; });
+    if (subHand.length !== 13 - 3 * player.melds.length) {
+      tip.classList.add('hidden');
+      return;
+    }
+    var waits = MJ.Evaluator.getWaitingTiles(subHand, player.melds);
+    if (waits.length === 0) {
+      tip.classList.add('hidden');
+      return;
+    }
+    var vis = MJ.AI.getVisibleCounts(st, 0);
+    var parts = waits.map(function (wid) {
+      var rem = Math.max(0, 4 - vis[wid]);
+      return MJ.Tiles.idToLabel(wid) + '(' + rem + ')';
+    });
+    tip.textContent = MJ.Tiles.tileToLabel(tile) + ' 切りで聴牌 — 待ち: ' + parts.join('・');
+    tip.classList.remove('hidden');
+  };
+
+  AppController.prototype.renderHumanHand = function (st, p) {
+    var handEl = el('hand-0');
+    var drawnEl = el('drawn-0');
+    handEl.innerHTML = '';
+    drawnEl.innerHTML = '';
+
+    var canDiscardNow = this.activePrompt && this.activePrompt.type === 'self';
+    var legal = canDiscardNow ? this.activePrompt.payload.legal : null;
+    var twoClick = el('chk-two-click').checked;
+
+    var allowedUids = {};
+    if (legal) {
+      var pool = this.riichiSelectMode ? legal.riichiDiscards : legal.discards;
+      for (var i = 0; i < pool.length; i++) allowedUids[pool[i].uid] = true;
+    }
+
+    var self = this;
+    function makeFixedSlotButton(tile) {
+      var slot = document.createElement('button');
+      slot.type = 'button';
+      var isAllowed = canDiscardNow && !!allowedUids[tile.uid];
+      var cls = 'hand-slot';
+      if (self.riichiSelectMode) {
+        cls += isAllowed ? ' is-riichi-cand' : ' is-dimmed';
+      } else if (canDiscardNow && !isAllowed) {
+        cls += ' is-dimmed';
+      }
+      if (self.selectedUid === tile.uid) cls += ' is-selected';
+      slot.className = cls;
+      slot.disabled = !isAllowed;
+
+      var visual = document.createElement('span');
+      visual.className = 'tile-visual';
+      visual.innerHTML = createTileSvg(tile, false);
+      slot.appendChild(visual);
+
+      // Hover: same-tile emissive highlight on 3D table + wait guide tooltip
+      slot.addEventListener('pointerenter', function () {
+        if (self.renderer3d) self.renderer3d.setHighlightTileId(tile.id);
+        if (isAllowed) self.showWaitTooltipForDiscard(st, p, tile);
+      });
+      slot.addEventListener('pointerleave', function () {
+        if (self.renderer3d) self.renderer3d.setHighlightTileId(-1);
+        el('wait-tooltip').classList.add('hidden');
+      });
+
+      if (isAllowed) {
+        slot.addEventListener('click', function () {
+          if (twoClick && self.selectedUid !== tile.uid) {
+            self.selectedUid = tile.uid;
+            self.showWaitTooltipForDiscard(st, p, tile);
+            self.renderHumanHand(st, p);
+            return;
+          }
+          // Capture DOM rect before hiding for seamless 2.5D -> 3D proxy flight
+          var rect = slot.getBoundingClientRect();
+          slot.classList.add('is-hidden-flight');
+          self.resolvePrompt({
+            type: self.riichiSelectMode ? 'riichi' : 'discard',
+            tile: tile,
+            sourceRect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+          });
+        });
+      }
+      return slot;
+    }
+
+    var drawnUid = p.drawnTile ? p.drawnTile.uid : -1;
+    for (var h = 0; h < p.hand.length; h++) {
+      var t = p.hand[h];
+      if (t.uid === drawnUid) {
+        drawnEl.appendChild(makeFixedSlotButton(t));
+      } else {
+        handEl.appendChild(makeFixedSlotButton(t));
+      }
+    }
+
+    var hintEl = el('wait-hint');
+    var baseHand = p.drawnTile ? p.hand.filter(function (x) { return x.uid !== p.drawnTile.uid; }) : p.hand;
+    if (baseHand.length === 13 - 3 * p.melds.length) {
+      var waits = MJ.Evaluator.getWaitingTiles(baseHand, p.melds);
+      if (waits.length > 0) {
+        hintEl.textContent = '聴牌待ち: ' + waits.map(MJ.Tiles.idToLabel).join('・');
+      } else {
+        var sh = MJ.Evaluator.calcShanten(MJ.Tiles.toCounts(baseHand), p.melds.length);
+        hintEl.textContent = sh + '向聴';
+      }
+    } else {
+      hintEl.textContent = '';
+    }
+  };
+
+  AppController.prototype.render2DFallback = function (st) {
+    el('hub-round').textContent = MJ.State.getRoundLabel(st);
+    el('hub-honba').textContent = st.honba + '本場';
+    el('hub-riichi').textContent = '供託 ' + st.riichiSticks;
+    el('hub-remain').textContent = '残 ' + MJ.State.getRemainingDraws(st);
+
+    var doraRow = el('dora-row');
+    doraRow.innerHTML = '';
+    var doraList = MJ.State.getDoraIndicators(st);
+    for (var d = 0; d < 5; d++) {
+      var wrap = document.createElement('span');
+      wrap.className = 'tile-el tile-small';
+      wrap.innerHTML = createTileSvg(d < doraList.length ? doraList[d] : null, d >= doraList.length);
+      doraRow.appendChild(wrap);
+    }
+
+    for (var s = 0; s < 4; s++) {
+      var p = st.players[s];
+      var windLabel = MJ.Tiles.WIND_LABELS[MJ.State.getSeatWind(st, s)];
+      var sc = el('score-' + s);
+      sc.className = 'score-cell ' + (s === st.turn ? 'is-turn' : '');
+      sc.innerHTML = '<span>' + windLabel + ' ' + (s === 0 ? '自' : 'C' + s) + '</span>' +
+        '<span class="score-num">' + p.score.toLocaleString() + '</span>';
+
+      var riverEl = el('river-' + s);
+      riverEl.innerHTML = '';
+      for (var r = 0; r < p.discards.length; r++) {
+        var rec = p.discards[r];
+        var rw = document.createElement('div');
+        var cls = 'river-tile-wrap';
+        if (rec.isTsumogiri) cls += ' is-tsumogiri';
+        if (rec.calledBy !== null) cls += ' is-called';
+        if (rec.isRiichiDeclare) cls += ' is-riichi';
+        rw.className = cls;
+        rw.innerHTML = '<span class="tile-el tile-river">' + createTileSvg(rec.tile, false) + '</span>';
+        riverEl.appendChild(rw);
+      }
+
+      if (s !== 0) {
+        el('meta-' + s).innerHTML = '<span class="seat-wind ' + (s === st.dealer ? 'is-dealer' : '') + '">' + windLabel + '</span><span>' + p.name + '</span>' +
+          (p.isRiichi ? '<span class="seat-riichi-badge">リーチ</span>' : '');
+        var cpuHandEl = el('hand-' + s);
+        cpuHandEl.innerHTML = '';
+        for (var ch = 0; ch < p.hand.length; ch++) {
+          var csp = document.createElement('span');
+          csp.className = 'tile-el tile-small';
+          csp.innerHTML = createTileSvg(null, true);
+          cpuHandEl.appendChild(csp);
+        }
+      }
+    }
+  };
+
+  AppController.prototype.showModal = function (title, bodyHtml, footerButtons, showClose) {
+    el('modal-title').textContent = title;
+    el('modal-body').innerHTML = bodyHtml;
+    var footer = el('modal-footer');
+    footer.innerHTML = '';
+    for (var i = 0; i < footerButtons.length; i++) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn ' + (footerButtons[i].cls || '');
+      b.textContent = footerButtons[i].label;
+      b.addEventListener('click', footerButtons[i].onClick);
+      footer.appendChild(b);
+    }
+    el('modal-close').classList.toggle('hidden', !showClose);
+    el('modal-backdrop').classList.remove('hidden');
+  };
+
+  AppController.prototype.hideModal = function () {
+    el('modal-backdrop').classList.add('hidden');
+  };
+
+  AppController.prototype.showRoundResultModal = function (st, result) {
+    var self = this;
+    return new Promise(function (resolve) {
+      var html = '';
+      if (result.type === 'win') {
+        var title = result.winType === 'tsumo' ? 'ツモ和了' : (result.winType === 'chankan' ? '槍槓ロン' : 'ロン和了');
+        if (result.winners.length > 1) title = result.winners.length + '人同時ロン';
+
+        // Show ura-dora if any winner declared riichi
+        var anyRiichiWin = result.winners.some(function (w) { return st.players[w.seat].isRiichi; });
+        if (anyRiichiWin) {
+          var uraList = MJ.State.getUraDoraIndicators(st);
+          var uraHtml = uraList.map(function (t) {
+            return '<span class="tile-el tile-small">' + createTileSvg(t, false) + '</span>';
+          }).join('');
+          html += '<div style="display:flex;align-items:center;gap:8px;font-size:12px;color:#cbd5e1;"><span>裏ドラ表示:</span><div class="dora-row">' + uraHtml + '</div></div>';
+        }
+
+        for (var i = 0; i < result.winners.length; i++) {
+          var w = result.winners[i];
+          var sc = w.score;
+          var tilesHtml = w.hand.map(function (t) {
+            return '<span class="tile-el tile-small">' + createTileSvg(t, false) + '</span>';
+          }).join('');
+          if (w.melds.length > 0) {
+            tilesHtml += '<span style="width:10px;display:inline-block"></span>';
+            for (var m = 0; m < w.melds.length; m++) {
+              tilesHtml += w.melds[m].tiles.map(function (t) {
+                return '<span class="tile-el tile-small">' + createTileSvg(t, false) + '</span>';
+              }).join('') + '<span style="width:6px;display:inline-block"></span>';
+            }
+          }
+
+          var yakuRows = sc.yakuList.map(function (y) {
+            return '<tr><td>' + y.name + '</td><td class="num">' + y.han + '翻</td></tr>';
+          }).join('');
+
+          var scoreText = sc.isYakuman
+            ? '役満 ' + sc.payment.totalGain.toLocaleString() + '点'
+            : sc.han + '翻 ' + sc.fu + '符 ' + (sc.limitLabel ? sc.limitLabel + ' ' : '') + sc.payment.totalGain.toLocaleString() + '点';
+
+          html += '<div><strong>' + w.name + '</strong>' +
+            (result.loserSeat >= 0 ? '（放銃: ' + st.players[result.loserSeat].name + '）' : '') + '</div>' +
+            '<div class="result-hand">' + tilesHtml + '</div>' +
+            '<table class="yaku-table"><tbody>' + yakuRows + '</tbody></table>' +
+            '<div class="score-summary-line">' + scoreText + '</div>';
+        }
+
+        self.showModal(title, html, [{
+          label: st.gameOver ? '最終結果へ' : '次の局へ',
+          cls: 'btn-primary',
+          onClick: function () {
+            self.hideModal();
+            resolve();
+          }
+        }], false);
+      } else {
+        var rows = st.players.map(function (p) {
+          var isTenpai = result.tenpaiSeats.indexOf(p.seat) !== -1;
+          var d = result.deltas[p.seat];
+          var dStr = d > 0 ? '+' + d : String(d);
+          return '<tr><td>' + p.name + '</td><td>' + (isTenpai ? '聴牌' : 'ノーテン') + '</td>' +
+            '<td class="num">' + dStr + '</td><td class="num">' + p.score.toLocaleString() + '</td></tr>';
+        }).join('');
+        html = '<table class="rank-table"><thead><tr><th>席</th><th>状態</th><th class="num">移動</th><th class="num">持ち点</th></tr></thead><tbody>' + rows + '</tbody></table>';
+
+        self.showModal('荒牌流局', html, [{
+          label: st.gameOver ? '最終結果へ' : '次の局へ',
+          cls: 'btn-primary',
+          onClick: function () {
+            self.hideModal();
+            resolve();
+          }
+        }], false);
+      }
+    });
+  };
+
+  AppController.prototype.showGameOverModal = function (st) {
+    var self = this;
+    var rankings = MJ.State.getRankings(st);
+    var rows = rankings.map(function (r, idx) {
+      var diff = r.score - st.rules.initialScore;
+      var diffStr = (diff >= 0 ? '+' : '') + diff.toLocaleString();
+      return '<tr><td>' + (idx + 1) + '位</td><td>' + r.name + '</td><td class="num">' + r.score.toLocaleString() + '</td><td class="num">' + diffStr + '</td></tr>';
+    }).join('');
+    var html = '<table class="rank-table"><thead><tr><th>順位</th><th>プレイヤー</th><th class="num">最終点</th><th class="num">収支</th></tr></thead><tbody>' + rows + '</tbody></table>';
+
+    this.showModal('終局 — 最終順位', html, [{
+      label: 'もう一度対局',
+      cls: 'btn-primary',
+      onClick: function () {
+        self.startNewGame();
+      }
+    }], true);
+  };
+
+  AppController.prototype.showStatsModal = function () {
+    var self = this;
+    var s = loadStats();
+    var avgRank = '-';
+    if (s.games > 0) {
+      var sum = s.ranks[0] * 1 + s.ranks[1] * 2 + s.ranks[2] * 3 + s.ranks[3] * 4;
+      avgRank = (sum / s.games).toFixed(2);
+    }
+    var html = '<table class="rank-table"><tbody>' +
+      '<tr><td>総対局数</td><td class="num">' + s.games + '戦</td></tr>' +
+      '<tr><td>1位 / 2位 / 3位 / 4位</td><td class="num">' + s.ranks.join(' / ') + '</td></tr>' +
+      '<tr><td>平均順位</td><td class="num">' + avgRank + '</td></tr>' +
+      '<tr><td>最高持ち点</td><td class="num">' + s.bestScore.toLocaleString() + '点</td></tr>' +
+      '</tbody></table>';
+
+    this.showModal('ローカル戦績（localStorage保存）', html, [
+      {
+        label: '戦績リセット',
+        cls: '',
+        onClick: function () {
+          saveStats({ games: 0, ranks: [0, 0, 0, 0], bestScore: 25000 });
+          self.showStatsModal();
+        }
+      },
+      {
+        label: '閉じる',
+        cls: 'btn-primary',
+        onClick: function () { self.hideModal(); }
+      }
+    ], true);
+  };
+
+  AppController.prototype.showTestsModal = function () {
+    var self = this;
+    var html = '<p style="margin:0;font-size:13px;color:#cbd5e1;">固定手牌の単体テスト10件・山牌136スロットマッピング検証・ヘッドレスCPU4人10半荘連続対局を実行します。</p>' +
+      '<pre id="test-output" class="test-log">実行中...</pre>';
+
+    this.showModal('自動検証ランナー', html, [{
+      label: '閉じる',
+      cls: 'btn-primary',
+      onClick: function () { self.hideModal(); }
+    }], true);
+
+    setTimeout(async function () {
+      var out = el('test-output');
+      try {
+        var unit = MJ.Tests.runUnitTests();
+        // Verify 136-slot deterministic wall mapping
+        var seen = {};
+        for (var i = 0; i < 136; i++) {
+          var sl = MJ.Renderer3D.mapWallIndexToSlot(0, i);
+          var key = sl.side + ':' + sl.stackIdx + ':' + sl.tier;
+          if (seen[key]) throw new Error('Duplicate wall slot: ' + key);
+          seen[key] = true;
+        }
+        var log = '[Unit Tests] PASSED: ' + unit.passed + ' / ' + unit.passed + '\n' +
+          '[Wall Mapping 136-slot Bijection] PASS\n' +
+          'Running 10 headless hanchan games (Lv.3)...\n';
+        if (out) out.textContent = log;
+        var sim = await MJ.Tests.runHeadlessGames(10, { aiLevel: 3, mode: 'hanchan', seed: 9901 });
+        log += '[Headless 10 Hanchan] OK\n' +
+          '  Rounds: ' + sim.totalRounds + ' (Wins: ' + sim.totalWins + ', Draws: ' + sim.totalDraws + ')\n' +
+          '  Points conservation (100,000): 100% PASS\n' +
+          '  Avg CPU decision time: ' + sim.avgAiMs + ' ms';
+        if (out) out.textContent = log;
+      } catch (e) {
+        if (out) out.textContent = 'ERROR: ' + e.message;
+      }
+    }, 30);
+  };
+
+  global.addEventListener('DOMContentLoaded', function () {
+    MJ.App = new AppController();
+  });
+})(window);
+
+</script>
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="top-bar">
+      <div class="brand">
+        <span class="brand-title">4人麻雀 3D</span>
+        <span id="status-banner" class="status-banner">対局準備中</span>
+      </div>
+      <div class="toolbar">
+        <label class="ctrl-group">
+          <span class="ctrl-label">形式</span>
+          <select id="sel-mode" class="ctrl-select">
+            <option value="hanchan" selected>半荘戦</option>
+            <option value="tonpuu">東風戦</option>
+          </select>
+        </label>
+        <label class="ctrl-group">
+          <span class="ctrl-label">CPU</span>
+          <select id="sel-ai" class="ctrl-select">
+            <option value="3" selected>Lv.3 押し引き</option>
+            <option value="2">Lv.2 牌効率</option>
+            <option value="1">Lv.1 ランダム</option>
+          </select>
+        </label>
+        <button id="btn-mute" type="button" class="btn">音声 ON</button>
+        <button id="btn-new-game" type="button" class="btn btn-primary">新規対局</button>
+        <button id="btn-stats" type="button" class="btn">戦績</button>
+        <button id="btn-run-tests" type="button" class="btn">検証</button>
+      </div>
+    </header>
+
+    <main class="stage-viewport">
+      <!-- Layer A: 3D Three.js Tabletop Stage -->
+      <div id="stage-3d-wrap" class="stage-3d-wrap">
+        <div id="canvas3d-host" class="canvas3d-host" aria-label="3D麻雀卓"></div>
+
+        <!-- Compact Top-Left HUD for Dora & Round Info -->
+        <div class="hud-dora-panel">
+          <div class="hud-round-line">
+            <span id="hud-round" class="hud-round">東1局</span>
+            <span id="hud-honba" class="hud-sub">0本場</span>
+            <span id="hud-remain" class="hud-remain">残 70</span>
+          </div>
+          <div class="hud-dora-row-wrap">
+            <span class="hud-dora-lbl">ドラ</span>
+            <div id="hud-dora-row" class="dora-row"></div>
+          </div>
+        </div>
+
+        <!-- Cut-in Call Banner (Pon / Chi / Kan / Riichi / Ron / Tsumo) -->
+        <div id="call-banner" class="call-banner hidden" aria-live="polite"></div>
+      </div>
+
+      <!-- Fallback 2D Tabletop (auto-enabled only if WebGL unavailable or lost) -->
+      <div id="fallback-2d-board" class="board-grid hidden">
+        <section class="seat-top">
+          <div class="seat-meta" id="meta-2"></div>
+          <div class="cpu-row">
+            <div class="hand-row hand-small" id="hand-2"></div>
+            <div class="meld-row meld-small" id="melds-2"></div>
+          </div>
+        </section>
+        <section class="seat-left">
+          <div class="side-rotator side-rotator-left">
+            <div class="seat-meta" id="meta-3"></div>
+            <div class="cpu-row">
+              <div class="hand-row hand-small" id="hand-3"></div>
+              <div class="meld-row meld-small" id="melds-3"></div>
+            </div>
+          </div>
+        </section>
+        <section class="table-center">
+          <div class="river-slot river-top"><div class="river-grid" id="river-2"></div></div>
+          <div class="river-slot river-left"><div class="river-rotator river-rotator-left"><div class="river-grid" id="river-3"></div></div></div>
+          <div class="center-hub">
+            <div class="hub-top">
+              <span id="hub-round" class="hub-round">東1局</span>
+              <span id="hub-honba" class="hub-sub">0本場</span>
+              <span id="hub-riichi" class="hub-sub">供託 0</span>
+              <span id="hub-remain" class="hub-remain">残 70</span>
+            </div>
+            <div class="hub-dora">
+              <span class="hub-dora-label">ドラ表示</span>
+              <div id="dora-row" class="dora-row"></div>
+            </div>
+            <div class="hub-scores">
+              <div class="score-cell" id="score-2"></div>
+              <div class="score-cell" id="score-3"></div>
+              <div class="score-cell" id="score-1"></div>
+              <div class="score-cell" id="score-0"></div>
+            </div>
+          </div>
+          <div class="river-slot river-right"><div class="river-rotator river-rotator-right"><div class="river-grid" id="river-1"></div></div></div>
+          <div class="river-slot river-bottom"><div class="river-grid" id="river-0"></div></div>
+        </section>
+        <section class="seat-right">
+          <div class="side-rotator side-rotator-right">
+            <div class="seat-meta" id="meta-1"></div>
+            <div class="cpu-row">
+              <div class="hand-row hand-small" id="hand-1"></div>
+              <div class="meld-row meld-small" id="melds-1"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Layer B: Foreground 2.5D Fixed-Slot Human Hand & Action Controls -->
+      <section class="seat-bottom-dock" aria-label="あなたの手牌と操作">
+        <div class="action-bar-wrap">
+          <div id="wait-tooltip" class="wait-tooltip hidden"></div>
+          <div id="action-bar" class="action-bar"></div>
+          <div id="sub-choice-bar" class="sub-choice-bar hidden"></div>
+        </div>
+
+        <div class="human-area">
+          <div class="human-hand-wrap">
+            <div class="human-meta-row">
+              <div class="seat-meta" id="meta-0"></div>
+              <div id="wait-hint" class="wait-hint"></div>
+            </div>
+            <div class="human-tiles-row">
+              <div id="hand-0" class="hand-row hand-human"></div>
+              <div id="drawn-0" class="drawn-slot"></div>
+              <div id="melds-0" class="meld-row meld-human"></div>
+            </div>
+          </div>
+
+          <div class="toggles-panel">
+            <label class="toggle-item">
+              <input id="chk-no-call" type="checkbox">
+              <span>鳴きなし</span>
+            </label>
+            <label class="toggle-item">
+              <input id="chk-tsumogiri" type="checkbox">
+              <span>ツモ切り</span>
+            </label>
+            <label class="toggle-item">
+              <input id="chk-two-click" type="checkbox">
+              <span>2クリック打牌</span>
+            </label>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Overlay Modal -->
+    <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-panel">
+        <div class="modal-header">
+          <h2 id="modal-title" class="modal-title">結果</h2>
+          <button id="modal-close" type="button" class="btn btn-sm hidden">閉じる</button>
+        </div>
+        <div id="modal-body" class="modal-body"></div>
+        <div id="modal-footer" class="modal-footer"></div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

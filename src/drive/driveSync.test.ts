@@ -12,11 +12,13 @@ import {
 test('buildCloudSyncPayload & parseCloudSyncPayload round-trip and sanitize invalid fields', () => {
   const payload = buildCloudSyncPayload({
     stats: { games: 12, ranks: [4, 3, 3, 2], bestScore: 54200 },
+    stats3p: { games: 7, ranks: [3, 2, 2], bestScore: 68500 },
     volume: 0.65,
     muted: false,
     tempo: 'fast',
     mode: 'hanchan',
     aiLevel: 3,
+    playerCount: 3,
     deviceLabel: 'Test Runner',
   });
 
@@ -25,11 +27,30 @@ test('buildCloudSyncPayload & parseCloudSyncPayload round-trip and sanitize inva
   assert.equal(parsed.stats.games, 12);
   assert.deepEqual(parsed.stats.ranks, [4, 3, 3, 2]);
   assert.equal(parsed.stats.bestScore, 54200);
+  assert.ok(parsed.stats3p);
+  assert.equal(parsed.stats3p.games, 7);
+  assert.deepEqual(parsed.stats3p.ranks, [3, 2, 2]);
+  assert.equal(parsed.stats3p.bestScore, 68500);
   assert.equal(parsed.prefs.volume, 0.65);
   assert.equal(parsed.prefs.tempo, 'fast');
   assert.equal(parsed.prefs.mode, 'hanchan');
   assert.equal(parsed.prefs.aiLevel, 3);
+  assert.equal(parsed.prefs.playerCount, 3);
   assert.equal(parsed.deviceLabel, 'Test Runner');
+
+  // Backward compatibility: legacy 4p-only backups without stats3p or playerCount still parse cleanly
+  const legacyRaw = {
+    schemaVersion: 1,
+    updatedAt: '2026-11-01T00:00:00.000Z',
+    deviceLabel: 'Legacy Browser',
+    stats: { games: 5, ranks: [2, 1, 1, 1], bestScore: 43000 },
+    prefs: { volume: 0.8, muted: false, tempo: 'normal', mode: 'tonpuu', aiLevel: 2 },
+  };
+  const parsedLegacy = parseCloudSyncPayload(legacyRaw);
+  assert.ok(parsedLegacy);
+  assert.equal(parsedLegacy.stats.games, 5);
+  assert.equal(parsedLegacy.stats3p, undefined);
+  assert.equal(parsedLegacy.prefs.playerCount, undefined);
 
   assert.equal(parseCloudSyncPayload(null), null);
   assert.equal(parseCloudSyncPayload({ stats: { games: 1, ranks: [1] } }), null);

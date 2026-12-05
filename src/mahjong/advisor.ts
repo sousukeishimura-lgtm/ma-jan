@@ -148,7 +148,7 @@ export function calcSafetyScore(
     let safety = 100;
     if (genbutsu[tileId]) {
       safety = 1000;
-    } else if (isHonor(tileId)) {
+    } else if (isHonor(tileId) || (n === 3 && (tileId === 0 || tileId === 8))) {
       if (visibleCounts[tileId] >= 3) safety = 800;
       else if (visibleCounts[tileId] === 2) safety = 520;
       else safety = 340;
@@ -462,16 +462,38 @@ export function decideSelfAction(
   const visibleCounts = getVisibleCounts(state, seat);
   const rem = getRemainingDraws(state);
 
-  // Sanma Kita extraction: extract North unless protecting a close Kokushi or already Tenpai using North
+  // Sanma Kita extraction: extract North unless protecting Kokushi, Suushii/Tsuuiisou, Tenpai using North, or folding with genbutsu North
   if (legal.canKita) {
     const handCounts = toCounts(player.hand);
+    const totalCounts = new Int8Array(handCounts);
+    for (let mi = 0; mi < player.melds.length; mi++) {
+      const mt = player.melds[mi].tiles;
+      for (let ti = 0; ti < mt.length; ti++) totalCounts[mt[ti].id]++;
+    }
     const protectKokushi =
       player.melds.length === 0 &&
       handCounts[30] === 1 &&
       calcKokushiShanten(handCounts) <= 1;
-    if (!protectKokushi) {
+    let windKinds = 0;
+    let windTotal = 0;
+    for (let wid = 27; wid <= 30; wid++) {
+      if (totalCounts[wid] >= 2) windKinds++;
+      windTotal += totalCounts[wid];
+    }
+    let honorTotal = windTotal;
+    for (let did = 31; did <= 33; did++) honorTotal += totalCounts[did];
+    const protectWindOrHonorYakuman =
+      (windKinds >= 3 && windTotal >= 8) || (honorTotal >= 10 && handCounts[30] >= 2);
+
+    if (!protectKokushi && !protectWindOrHonorYakuman) {
       const curBest = rankEfficiencyDiscards(state, seat, legal.discards, visibleCounts)[0];
-      if (!curBest || curBest.shanten >= 1 || curBest.tile.id === 30) {
+      const keepGenbutsuToFold =
+        level >= 2 &&
+        hasRiichiOpponent(state, seat) &&
+        curBest &&
+        curBest.shanten >= 2 &&
+        calcSafetyScore(state, seat, 30, visibleCounts) >= 1000;
+      if (!keepGenbutsuToFold && (!curBest || curBest.shanten >= 1 || curBest.tile.id === 30)) {
         return { type: 'kita' };
       }
     }

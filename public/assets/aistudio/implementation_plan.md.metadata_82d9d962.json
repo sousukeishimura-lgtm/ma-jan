@@ -1,0 +1,6 @@
+{
+  "summary":  "レビュー指摘（Critical 1〜3・High 4〜7・Medium 8〜9および3段階ロードマップ）をすべて反映したオンライン対戦（プライベートルーム・最小コスト構成）の改訂版導入計画。SeatProjector全フィールド座標変換と牌UID秘匿、sessionStorage＋トークン自動復帰、並列鳴き解決と槍槓・暗槓ロン統合、Heartbeat、PUBLIC_URL・wss自動切替、ホスト自動移譲と全員切断GCを明文化。",
+  "updatedAt":  "2026-12-02T06:37:56.595717480Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

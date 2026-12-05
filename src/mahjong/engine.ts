@@ -1269,12 +1269,27 @@ export class GameEngine {
         await this.emitVisualEvent(sid, { type: 'draw', seat: st.turn, tile: drawn });
         if (!this.isActive(sid)) return null;
       } else if (st.phase === 'RINSHAN_DRAW') {
+        if (getRemainingDraws(st) <= 0) {
+          roundResult = this.applyExhaustiveDraw();
+          st.roundOver = true;
+          st.phase = 'ROUND_END_CHECK';
+          continue;
+        }
         const pRin = st.players[st.turn];
         if (st.pendingKanDora > 0) {
           st.revealedDoraCount = Math.min(5, st.revealedDoraCount + st.pendingKanDora);
           st.pendingKanDora = 0;
         }
-        const rinTile = st.deadWall[st.kanCount];
+        const rinTile =
+          st.kanCount < 4 && st.deadWall[st.kanCount]
+            ? st.deadWall[st.kanCount]
+            : st.wall[st.drawLimit - 1];
+        if (!rinTile) {
+          roundResult = this.applyExhaustiveDraw();
+          st.roundOver = true;
+          st.phase = 'ROUND_END_CHECK';
+          continue;
+        }
         st.kanCount++;
         if (st.rules.immediateKanDora !== false || st.lastKanWasAnkan) {
           st.revealedDoraCount = Math.min(5, st.revealedDoraCount + 1);

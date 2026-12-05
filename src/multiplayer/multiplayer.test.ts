@@ -1318,4 +1318,260 @@ test('Live WS: final Oorasu round delivers game:round_end with pre-advance round
   }
 });
 
+test('Sanma SeatProjector rotates 3 seats cleanly (no phantom seat 3) and exposes kitaTiles while masking opponent hands', () => {
+  const st = startNewRound(
+    createGameState({
+      seed: 8801,
+      rules: { playerCount: 3, mode: 'hanchan' },
+      names: ['東プレイヤー', '南プレイヤー', '西プレイヤー'],
+    }),
+  );
+  st.dealer = 2;
+  st.turn = 1;
+  st.players[0].kitaTiles = [makeTile(30, 88101)];
+  st.players[2].kitaTiles = [makeTile(30, 88102), makeTile(30, 88103)];
+  st.lastDiscard = {
+    seat: 2,
+    tile: makeTile(10, 88104),
+    isRiichiDeclare: false,
+    isKakan: false,
+  };
+
+  const viewForSeat1 = projectGameStateForSeat(st, 1);
+  assert.equal(viewForSeat1.players.length, 3, 'Sanma projected state must contain exactly 3 players');
+  assert.equal(viewForSeat1.players[0].name, '南プレイヤー');
+  assert.equal(viewForSeat1.players[1].name, '西プレイヤー');
+  assert.equal(viewForSeat1.players[2].name, '東プレイヤー');
+  assert.equal(viewForSeat1.dealer, 1, 'Abs seat 2 from viewer 1 is rel seat 1');
+  assert.equal(viewForSeat1.turn, 0, 'Abs seat 1 from viewer 1 is rel seat 0');
+  assert.equal(viewForSeat1.lastDiscard?.seat, 1);
+  assert.equal(viewForSeat1.players[0].hand.every((t) => t.id >= 0), true, 'Own hand visible');
+  assert.equal(viewForSeat1.players[1].hand.every((t) => t.id === -1), true, 'Opponent 1 masked');
+  assert.equal(viewForSeat1.players[2].hand.every((t) => t.id === -1), true, 'Opponent 2 masked');
+  assert.equal(viewForSeat1.players[1].kitaTiles.length, 2, 'Opponent kitaTiles openly visible');
+  assert.equal(viewForSeat1.players[2].kitaTiles.length, 1, 'Opponent kitaTiles openly visible');
+});
+
+test('Live WS Sanma: 3-player room creation, 4th join rejected ROOM_FULL, safe 4->3 seat compaction & 4-human guard', async () => {
+  const srv = await createTestServer();
+  try {
+    // Part A: Direct 3-player room creation + 4th player ROOM_FULL
+    const h3 = await srv.connect();
+    h3.send({
+      type: 'room:create',
+      nickname: '三麻ホスト',
+      config: { playerCount: 3, mode: 'tonpuu', shuffleSeats: false },
+    });
+    const h3Joined = await h3.waitFor('room:joined');
+    assert.equal(h3Joined.room.config.playerCount, 3);
+    assert.equal(h3Joined.room.seats.length, 3);
+
+    const g1 = await srv.connect();
+    g1.send({ type: 'room:join', roomCode: h3Joined.roomCode, nickname: '三麻ゲスト1' });
+    await g1.waitFor('room:joined');
+
+    const g2 = await srv.connect();
+    g2.send({ type: 'room:join', roomCode: h3Joined.roomCode, nickname: '三麻ゲスト2' });
+    await g2.waitFor('room:joined');
+
+    const g4 = await srv.connect();
+    g4.send({ type: 'room:join', roomCode: h3Joined.roomCode, nickname: '満席テスト' });
+    const fullErr = await g4.waitFor('room:error');
+    assert.equal(fullErr.code, 'ROOM_FULL');
+    assert.ok(fullErr.message.includes('3人'));
+    await g4.close();
+    await g2.close();
+    await g1.close();
+    await h3.close();
+
+    // Part B: 4p room with 4 humans rejects switching to 3p; after seat 2 leaves (humans at 0, 1, 3), switching 4->3 compacts to 0, 1, 2 and resets guest ready
+    const host = await srv.connect();
+    host.send({
+      type: 'room:create',
+      nickname: 'Host4to3',
+      config: { playerCount: 4, mode: 'tonpuu', shuffleSeats: false },
+    });
+    const hostJoined = await host.waitFor('room:joined');
+    const code = hostJoined.roomCode;
+
+    const p1 = await srv.connect();
+    p1.send({ type: 'room:join', roomCode: code, nickname: 'SeatOne' });
+    await p1.waitFor('room:joined');
+
+    const p2 = await srv.connect();
+    p2.send({ type: 'room:join', roomCode: code, nickname: 'SeatTwo' });
+    await p2.waitFor('room:joined');
+
+    const p3 = await srv.connect();
+    p3.send({ type: 'room:join', roomCode: code, nickname: 'SeatThree' });
+    await p3.waitFor('room:joined');
+
+    // 4 humans seated -> switching to 3p must fail with INVALID_INPUT
+    host.send({ type: 'room:update_config', config: { playerCount: 3 } });
+    const rejectErr = await host.waitFor('room:error');
+    assert.equal(rejectErr.code, 'INVALID_INPUT');
+    assert.ok(rejectErr.message.includes('4人'));
+
+    // Guests mark ready, then SeatTwo leaves (leaving humans at absSeats 0, 1, 3)
+    p1.send({ type: 'room:set_ready', ready: true });
+    p3.send({ type: 'room:set_ready', ready: true });
+    p2.send({ type: 'room:leave' });
+    await host.waitFor('room:state', (m) => m.room.connectedHumans === 3);
+
+    // Host switches 4 -> 3 -> compacts SeatThree from absSeat 3 to absSeat 2 & resets guest ready=false
+    host.send({ type: 'room:update_config', config: { playerCount: 3 } });
+    const compactedHost = await host.waitFor(
+      'room:state',
+      (m) => m.room.config.playerCount === 3 && m.room.seats.length === 3,
+    );
+    const compactedP3 = await p3.waitFor(
+      'room:state',
+      (m) => m.room.config.playerCount === 3 && m.room.seats.length === 3,
+    );
+    assert.equal(compactedHost.room.connectedHumans, 3);
+    assert.equal(compactedP3.room.myAbsSeat, 2, 'SeatThree must be compacted from seat 3 to seat 2');
+    assert.equal(
+      compactedHost.room.seats.every((s) => s.isHost || s.ready === false),
+      true,
+      'Non-host ready flags must reset when playerCount changes',
+    );
+    assert.equal(compactedHost.room.canStart, false, 'Cannot start until guests re-confirm ready');
+
+    // SeatThree can still send room:set_ready using updated binding after compaction
+    p1.send({ type: 'room:set_ready', ready: true });
+    p3.send({ type: 'room:set_ready', ready: true });
+    const ready3p = await host.waitFor(
+      'room:state',
+      (m) => m.room.config.playerCount === 3 && m.room.canStart === true,
+    );
+    assert.equal(ready3p.room.config.playerCount, 3);
+    assert.equal(ready3p.room.connectedHumans, 3);
+  } finally {
+    await srv.cleanup();
+  }
+});
+
+test('Live WS Sanma: kita action executes over WS, pauses autoTsumogiri when canKita, and supports Kita Chankan Ron', async () => {
+  const srv = await createTestServer({ claimTimerMs: 10_000 });
+  try {
+    const host = await srv.connect();
+    host.send({
+      type: 'room:create',
+      nickname: 'SanmaHost',
+      config: { playerCount: 3, mode: 'tonpuu', shuffleSeats: false, turnTimerSec: 30 },
+    });
+    const hostJoined = await host.waitFor('room:joined');
+    const roomCode = hostJoined.roomCode;
+
+    const guest = await srv.connect();
+    guest.send({ type: 'room:join', roomCode, nickname: 'SanmaGuest' });
+    await guest.waitFor('room:joined');
+    guest.send({ type: 'room:set_ready', ready: true });
+    await host.waitFor('room:state', (m) => m.room.canStart);
+
+    host.send({ type: 'room:start' });
+    const hostSnap = await host.waitFor('game:snapshot');
+    const guestSnap = await guest.waitFor('game:snapshot');
+    assert.equal(hostSnap.state.players.length, 3);
+    assert.equal(guestSnap.state.players.length, 3);
+
+    // Wait for host's initial self prompt
+    const firstPromptMsg = await host.waitFor(
+      'game:prompt',
+      (m) => m.prompt !== null && m.prompt.type === 'self',
+    );
+    const firstSelf = firstPromptMsg.prompt as Extract<ClientPromptPayload, { type: 'self' }>;
+
+    // Inject North (id=30) into host's hand and set guest waiting on North (4z) for Kita Chankan Ron!
+    const internalRoom = srv.manager.rooms.get(roomCode);
+    assert(internalRoom && internalRoom.serverState);
+    const st = internalRoom.serverState;
+    const northTile = makeTile(30, 99801);
+    st.players[0].hand = [
+      makeTile(0, 99802),
+      makeTile(0, 99803),
+      makeTile(8, 99804),
+      makeTile(8, 99805),
+      makeTile(10, 99806),
+      makeTile(11, 99807),
+      makeTile(12, 99808),
+      makeTile(19, 99809),
+      makeTile(20, 99810),
+      makeTile(21, 99811),
+      makeTile(31, 99812),
+      makeTile(31, 99813),
+      makeTile(32, 99814),
+      northTile,
+    ];
+    st.players[0].drawnTile = northTile;
+    // Update activeSelfPrompt legal so kita is allowed on this promptSeq
+    if (internalRoom.activeSelfPrompt) {
+      internalRoom.activeSelfPrompt.legal.canKita = true;
+      internalRoom.activeSelfPrompt.legal.discards = st.players[0].hand.slice();
+    }
+
+    // Enabling autoTsumogiri while canKita=true must NOT auto-discard
+    host.send({ type: 'game:prefs', prefs: { autoTsumogiri: true } });
+    await host.waitFor('room:state', (m) => m.room.myPrefs.autoTsumogiri === true);
+    assert.ok(
+      internalRoom.activeSelfPrompt && internalRoom.activeSelfPrompt.promptSeq === firstSelf.promptSeq,
+      'autoTsumogiri must NOT auto-discard when canKita is true',
+    );
+
+    // Seat 1 (guest) waits on North (id=30) with 白 triplet
+    st.players[1].hand = [
+      makeTile(10, 99821),
+      makeTile(11, 99822),
+      makeTile(12, 99823),
+      makeTile(13, 99824),
+      makeTile(14, 99825),
+      makeTile(15, 99826),
+      makeTile(22, 99827),
+      makeTile(23, 99828),
+      makeTile(24, 99829),
+      makeTile(31, 99830),
+      makeTile(31, 99831),
+      makeTile(31, 99832),
+      makeTile(30, 99833),
+    ];
+    st.players[1].discards = [];
+    st.players[1].isTempFuriten = false;
+    st.players[1].isRiichiFuriten = false;
+
+    // Host sends actionType: 'kita' -> guest receives Kita Chankan Ron claim prompt
+    host.send({
+      type: 'game:action',
+      payload: { promptSeq: firstSelf.promptSeq, actionType: 'kita' },
+    });
+
+    const guestClaimMsg = await guest.waitFor(
+      'game:prompt',
+      (m) => m.prompt !== null && m.prompt.type === 'claim',
+      3000,
+    );
+    const guestClaim = guestClaimMsg.prompt as Extract<ClientPromptPayload, { type: 'claim' }>;
+    assert.equal(guestClaim.options.canRon, true, 'Guest waiting on North must get Kita Chankan Ron prompt');
+    assert.equal(
+      guestClaim.options.ronScore?.yakuList.some((y) => y.name === '槍槓'),
+      true,
+      'Kita Chankan Ron must award 槍槓',
+    );
+
+    // Guest declares Ron -> round ends with Chankan win
+    guest.send({
+      type: 'game:action',
+      payload: { promptSeq: guestClaim.promptSeq, actionType: 'ron' },
+    });
+    const roundEnd = await guest.waitFor('game:round_end', undefined, 3000);
+    assert.equal(roundEnd.result.type, 'win');
+    if (roundEnd.result.type === 'win') {
+      assert.equal(roundEnd.result.winType, 'chankan');
+      assert.equal(roundEnd.result.winners[0].seat, 0, 'Guest sees themselves as rel seat 0 winner');
+    }
+  } finally {
+    await srv.cleanup();
+  }
+});
+
+
 

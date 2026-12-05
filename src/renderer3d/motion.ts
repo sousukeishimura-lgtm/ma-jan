@@ -204,13 +204,14 @@ export function sampleRihaiLiftArc(
   }
   const u = clamp01(uRaw);
   if (u <= 0 || u >= 1) return { liftY: 0, liftZ: 0, tiltX: 0 };
-  const envelope = Math.pow(Math.sin(u * Math.PI), 1.1);
-  const peakY = Math.min(0.42, 0.16 + shiftDistance * 0.042);
-  const peakZ = Math.min(0.24, 0.11 + shiftDistance * 0.018);
+  // Fuller arc envelope (exponent 0.78) lifts quickly off the rail and stays high until reaching the target slot
+  const envelope = Math.pow(Math.sin(u * Math.PI), 0.78);
+  const peakY = Math.min(1.18, 0.72 + shiftDistance * 0.08);
+  const peakZ = Math.min(0.42, 0.22 + shiftDistance * 0.032);
   return {
     liftY: envelope * peakY,
     liftZ: -envelope * peakZ,
-    tiltX: -envelope * 0.1,
+    tiltX: -envelope * 0.16,
   };
 }
 
@@ -251,7 +252,7 @@ export function resolveTileMotionDurationMs(
     case 'cpu_draw':
       return fast ? 105 : 155;
     case 'rihai_arc':
-      return fast ? 165 : 225;
+      return fast ? 210 : 285;
   }
 }
 

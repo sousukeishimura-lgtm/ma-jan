@@ -46,9 +46,32 @@ export function isSanmaExcludedTileId(id: number): boolean {
   return id >= 1 && id <= 7; // 2m..8m excluded in 3-player Mahjong
 }
 
+export function isTileIdInDeck(id: number, playerCount: 3 | 4 = 4): boolean {
+  if (id < 0 || id >= 34) return false;
+  if (playerCount === 3 && isSanmaExcludedTileId(id)) return false;
+  return true;
+}
+
 export function getNextDoraTileId(indicatorId: number, playerCount: 3 | 4 = 4): number {
   if (playerCount === 3 && indicatorId === 0) return 8; // 1m indicator wraps to 9m in Sanma
   return NEXT_TILE[indicatorId];
+}
+
+export function getNextTileId(id: number, playerCount: 3 | 4 = 4): number {
+  return getNextDoraTileId(id, playerCount);
+}
+
+/**
+ * Maps a logical relative seat (0=self, 1=shimocha, 2=toimen/kamicha, 3=kamicha)
+ * to a physical 4-sided table side (0=bottom, 1=right, 2=top, 3=left).
+ * In 3-player Sanma, seat 2 (kamicha) maps to physical side 3 (left), leaving side 2 (top) empty.
+ */
+export function logicalRelSeatToTableSide(relSeat: number, seatCount: number): number {
+  if (seatCount === 3) {
+    if (relSeat === 2) return 3;
+    return relSeat === 1 ? 1 : 0;
+  }
+  return ((relSeat % 4) + 4) % 4;
 }
 
 export function createFullDeck(useRedFives = true, playerCount: 3 | 4 = 4): Tile[] {

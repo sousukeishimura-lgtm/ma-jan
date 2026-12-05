@@ -10,6 +10,7 @@ import {
   getDoraIndicators,
   getNextDoraTileId,
   getWallSideStacks,
+  logicalRelSeatToTableSide,
   mapWallIndexToSlot,
   splitPlayerHand,
 } from '../mahjong/rules';
@@ -84,8 +85,8 @@ export interface MahjongSceneCallbacks {
 const WALL_SCALE_Y = 0.72;
 const HAND_SCALE = 1.22;
 const HAND_BASE_ROT_X = THREE.MathUtils.degToRad(58);
-const HAND_BASE_Z = 8.12;
-const HAND_BASE_Y = 0.72;
+const HAND_BASE_Z = 7.98;
+const HAND_BASE_Y = 0.82;
 
 const CAMERA_PRESETS: Record<
   CameraPreset,
@@ -118,8 +119,7 @@ function detectSoftwareGl(): boolean {
 }
 
 function toVisualSeat(seat: number, playerCount = 4): number {
-  if (playerCount === 3 && seat === 2) return 3;
-  return seat;
+  return logicalRelSeatToTableSide(seat, playerCount);
 }
 
 function seatLocalToWorld(
@@ -870,7 +870,7 @@ export class MahjongScene3D {
     const feltNormal = createFeltNormalTexture(maxAniso);
     feltNormal.repeat.set(34, 34);
 
-    const matGeo = new THREE.PlaneGeometry(17.2, 17.2);
+    const matGeo = new THREE.PlaneGeometry(17.2, 17.56);
     matGeo.computeTangents();
     const matMaterial = new THREE.MeshPhysicalMaterial({
       map: feltTex,
@@ -888,7 +888,7 @@ export class MahjongScene3D {
     });
     const matMesh = new THREE.Mesh(matGeo, matMaterial);
     matMesh.rotation.x = -Math.PI / 2;
-    matMesh.position.y = 0;
+    matMesh.position.set(0, 0, 0.16);
     matMesh.receiveShadow = true;
     tableGroup.add(matMesh);
     this.extraGeos.push(matGeo);
@@ -956,11 +956,12 @@ export class MahjongScene3D {
     this.extraMats.push(ebonyMat, ebonyDarkStepMat, brassMat, brassDarkMat);
 
     // Multi-tiered chamfered Ebony Outer Rails (RoundedBoxGeometry for soft light catch)
+    // Front rail is stepped slightly lower & outward so standing 3D hand tiles are 100% unobstructed
     const outerRailSpecs: Array<[number, number, number, number, number, number]> = [
       [19.2, 0.56, 0.94, 0, 0.22, -8.98],
-      [19.2, 0.44, 0.94, 0, 0.16, 9.04],
-      [0.94, 0.56, 17.4, -8.98, 0.22, 0.03],
-      [0.94, 0.56, 17.4, 8.98, 0.22, 0.03],
+      [19.2, 0.28, 0.94, 0, 0.09, 9.34],
+      [0.94, 0.56, 17.7, -8.98, 0.22, 0.18],
+      [0.94, 0.56, 17.7, 8.98, 0.22, 0.18],
     ];
     for (const [w, h, d, x, y, z] of outerRailSpecs) {
       const g = new RoundedBoxGeometry(w, h, d, 3, 0.065);
@@ -975,9 +976,9 @@ export class MahjongScene3D {
     // Inner recessed stepped ebony lip framing the deep-emerald felt
     const innerStepSpecs: Array<[number, number, number, number, number, number]> = [
       [17.32, 0.18, 0.24, 0, 0.09, -8.44],
-      [17.32, 0.15, 0.24, 0, 0.075, 8.5],
-      [0.24, 0.18, 17.1, -8.44, 0.09, 0.03],
-      [0.24, 0.18, 17.1, 8.44, 0.09, 0.03],
+      [17.32, 0.12, 0.24, 0, 0.06, 8.8],
+      [0.24, 0.18, 17.4, -8.44, 0.09, 0.18],
+      [0.24, 0.18, 17.4, 8.44, 0.09, 0.18],
     ];
     for (const [w, h, d, x, y, z] of innerStepSpecs) {
       const g = new THREE.BoxGeometry(w, h, d);
@@ -991,9 +992,9 @@ export class MahjongScene3D {
     // Thin brushed antique-brass inlaid hairline along the inner frame rim
     const brassFilletSpecs: Array<[number, number, number, number, number, number]> = [
       [17.48, 0.024, 0.045, 0, 0.19, -8.52],
-      [17.48, 0.024, 0.045, 0, 0.16, 8.58],
-      [0.045, 0.024, 17.15, -8.52, 0.19, 0.03],
-      [0.045, 0.024, 17.15, 8.52, 0.19, 0.03],
+      [17.48, 0.024, 0.045, 0, 0.13, 8.88],
+      [0.045, 0.024, 17.45, -8.52, 0.19, 0.18],
+      [0.045, 0.024, 17.45, 8.52, 0.19, 0.18],
     ];
     for (const [w, h, d, x, y, z] of brassFilletSpecs) {
       const g = new THREE.BoxGeometry(w, h, d);
@@ -1024,8 +1025,8 @@ export class MahjongScene3D {
     const cornerCoords: Array<[number, number, number]> = [
       [-8.98, 0.48, -8.98],
       [8.98, 0.48, -8.98],
-      [-8.98, 0.36, 9.04],
-      [8.98, 0.36, 9.04],
+      [-8.98, 0.24, 9.34],
+      [8.98, 0.24, 9.34],
     ];
     for (const [cx, cy, cz] of cornerCoords) {
       const cm = new THREE.Mesh(cornerGeo, brassMat);
@@ -1147,21 +1148,22 @@ export class MahjongScene3D {
     }
 
     // Physical Recessed Dice Pit + 2 Sculpted 3D Ivory Dice inside Center Console
-    const pitFrameGeo = new THREE.BoxGeometry(1.1, 0.024, 0.48);
+    // Positioned below the remaining-draws readout so perspective height never obscures "残 XX"
+    const pitFrameGeo = new THREE.BoxGeometry(0.98, 0.022, 0.42);
     const pitFrame = new THREE.Mesh(pitFrameGeo, brassDarkMat);
-    pitFrame.position.set(0, 0.118, 0.28);
+    pitFrame.position.set(0, 0.118, 0.42);
     tableGroup.add(pitFrame);
 
-    const pitWellGeo = new THREE.BoxGeometry(1.0, 0.028, 0.4);
+    const pitWellGeo = new THREE.BoxGeometry(0.88, 0.026, 0.34);
     const pitWellMat = new THREE.MeshStandardMaterial({
       color: 0x072117,
       roughness: 0.94,
     });
     const pitWell = new THREE.Mesh(pitWellGeo, pitWellMat);
-    pitWell.position.set(0, 0.122, 0.28);
+    pitWell.position.set(0, 0.122, 0.42);
     tableGroup.add(pitWell);
 
-    const diceGeo = new THREE.BoxGeometry(0.19, 0.19, 0.19);
+    const diceGeo = new THREE.BoxGeometry(0.155, 0.155, 0.155);
     const diceMats: THREE.MeshStandardMaterial[] = [1, 6, 3, 4, 2, 5].map((p) => {
       const t = drawDiceFaceTexture(p);
       this.extraTexs.push(t);
@@ -1176,13 +1178,13 @@ export class MahjongScene3D {
     });
 
     const die1 = new THREE.Mesh(diceGeo, diceMats);
-    die1.position.set(-0.2, 0.215, 0.27);
+    die1.position.set(-0.17, 0.195, 0.41);
     die1.rotation.set(0, 0.34, 0);
     die1.castShadow = !this.isSoftwareGl;
     tableGroup.add(die1);
 
     const die2 = new THREE.Mesh(diceGeo, diceMats);
-    die2.position.set(0.19, 0.215, 0.29);
+    die2.position.set(0.16, 0.195, 0.43);
     die2.rotation.set(0, -0.48, Math.PI / 2);
     die2.castShadow = !this.isSoftwareGl;
     tableGroup.add(die2);
@@ -3532,11 +3534,17 @@ export class MahjongScene3D {
       for (let m = 0; m < melds.length; m++) {
         const ml = melds[m];
         const meldKey = `meld:${seat}:${m}`;
-        const vFrom = toVisualSeat(ml.from, playerCount);
-        const rel = (((vFrom - vs) % 4) + 4) % 4;
+        const logicalRel = (((ml.from - seat) % playerCount) + playerCount) % playerCount;
         const baseLen = ml.type === 'kakan' ? ml.tiles.length - 1 : ml.tiles.length;
-        let sidewaysIdx = rel === 3 ? 0 : rel === 2 ? 1 : baseLen - 1;
-        if (ml.type === 'ankan') sidewaysIdx = -1;
+        let sidewaysIdx: number;
+        if (ml.type === 'ankan') {
+          sidewaysIdx = -1;
+        } else if (playerCount === 3) {
+          // In 3-player Sanma: logicalRel 2 = kamicha (left), logicalRel 1 = shimocha (right)
+          sidewaysIdx = logicalRel === 2 ? 0 : baseLen - 1;
+        } else {
+          sidewaysIdx = logicalRel === 3 ? 0 : logicalRel === 2 ? 1 : baseLen - 1;
+        }
 
         const tilesToDraw = ml.tiles;
         for (let ti = tilesToDraw.length - 1; ti >= 0; ti--) {

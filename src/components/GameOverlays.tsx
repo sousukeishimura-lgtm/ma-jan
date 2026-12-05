@@ -10,7 +10,15 @@ import {
   getUraDoraIndicators,
 } from '../mahjong/rules';
 import type { PracticeSessionStats } from '../mahjong/advisor';
-import { LocalStats, MatchTempo, audio, resetStats } from '../mahjong/runtime';
+import {
+  FourPlayerRulePreset,
+  LocalStats,
+  LocalStats3p,
+  MatchTempo,
+  audio,
+  resetStats,
+  resetStats3p,
+} from '../mahjong/runtime';
 import {
   RankMotif,
   WinPerspective,
@@ -19,6 +27,7 @@ import {
   resolveWinVfxPreset,
 } from '../mahjong/vfx';
 import { TileSvg } from './GameHud';
+import { CornerFiligree as ModalCornerFiligree, WashiPatternOverlay } from './GameOrnament';
 import type { RoundEndSyncState } from '../multiplayer/protocol';
 
 function useCountdownSec(sync: RoundEndSyncState | null | undefined): number {
@@ -69,41 +78,38 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   scrollable = false,
 }) => (
   <div
-    className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[#040806]/84"
+    className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[#050814]/86"
     role="dialog"
     aria-modal="true"
     aria-labelledby={titleId}
   >
     <div
-      className={`w-full ${maxWidthClass} ${
-        scrollable ? 'max-h-[88vh] flex flex-col' : 'max-h-[88vh] overflow-y-auto p-6'
-      } rounded-[5px] border border-[#d9b25a]/38 bg-[#090d0b] text-[#ede6d6] shadow-[0_24px_64px_rgba(0,0,0,0.78)]`}
+      className={`relative w-full ${maxWidthClass} max-h-[88vh] flex flex-col overflow-hidden rounded-[6px] mjs-panel-lacquer border border-[#d9b25a]/55 text-[#f3ecdc] shadow-[0_26px_70px_rgba(0,0,0,0.85)]`}
     >
-      <div
-        className={`flex items-center justify-between gap-3 border-b border-[#d9b25a]/20 ${
-          scrollable ? 'px-6 py-4 shrink-0' : 'pb-3.5 mb-5'
-        }`}
-      >
+      <WashiPatternOverlay tone="lacquer" />
+      <ModalCornerFiligree color="#d9b25a" sizeClass="w-5 h-5 sm:w-6 sm:h-6" opacityClass="opacity-65" />
+
+      <div className="relative z-10 flex items-center justify-between gap-3 px-6 py-4 shrink-0 border-b border-[#d9b25a]/28 bg-[#0b1124]/65">
         <div>
           <h2
             id={titleId}
-            className="font-serif-jp text-lg sm:text-xl font-bold tracking-[0.14em] text-[#f7f2e6]"
+            className="font-wa-title text-lg sm:text-xl font-bold tracking-[0.16em] text-[#f9f3e3]"
           >
             {title}
           </h2>
-          {subtitle && <p className="text-xs text-[#b7b1a1] mt-1">{subtitle}</p>}
+          {subtitle && <p className="text-xs text-[#c5bca8] mt-1">{subtitle}</p>}
         </div>
         {headerAction}
       </div>
 
-      {children}
+      {scrollable ? (
+        <div className="relative z-10 flex-1 min-h-0 flex flex-col overflow-hidden">{children}</div>
+      ) : (
+        <div className="relative z-10 flex-1 min-h-0 overflow-y-auto px-6 py-5">{children}</div>
+      )}
 
       {footer && (
-        <div
-          className={`flex flex-wrap justify-end gap-2.5 border-t border-[#d9b25a]/18 ${
-            scrollable ? 'px-6 py-3.5 shrink-0 bg-[#070b09]' : 'mt-6 pt-4'
-          }`}
-        >
+        <div className="relative z-10 flex flex-wrap justify-end gap-2.5 px-6 py-3.5 shrink-0 border-t border-[#d9b25a]/25 bg-[#090e1d]/85">
           {footer}
         </div>
       )}
@@ -321,7 +327,7 @@ export const RoundResultModal: React.FC<RoundResultModalProps> = ({
                       {sc.yakuList.map((y, yi) => (
                         <tr key={yi} className="border-b border-white/10">
                           <td className="py-1.5 text-slate-100">{y.name}</td>
-                          <td className="py-1.5 text-right font-mono tabular-nums text-slate-200">
+                          <td className="py-1.5 text-right font-score tabular-nums text-slate-200">
                             {y.han}翻
                           </td>
                         </tr>
@@ -354,10 +360,10 @@ export const RoundResultModal: React.FC<RoundResultModalProps> = ({
                   <tr key={p.seat} className="border-b border-white/10">
                     <td className="py-2">{p.name}</td>
                     <td className="py-2">{isTenpai ? '聴牌' : 'ノーテン'}</td>
-                    <td className="py-2 text-right font-mono tabular-nums">
+                    <td className="py-2 text-right font-score tabular-nums">
                       {d > 0 ? `+${d}` : String(d)}
                     </td>
-                    <td className="py-2 text-right font-mono tabular-nums">
+                    <td className="py-2 text-right font-score tabular-nums">
                       {p.score.toLocaleString()}
                     </td>
                   </tr>
@@ -419,7 +425,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             <button
               type="button"
               onClick={onLeaveOnline ?? onReturnTitle}
-              className="px-4 py-2 rounded font-semibold text-sm bg-[#16362a] hover:bg-[#1e4a39] border border-white/20 text-slate-100 cursor-pointer"
+              className="px-4 py-2 rounded-[4px] font-semibold text-sm bg-[#141e36] hover:bg-[#1e2d4f] border border-[#d9b25a]/35 text-[#f3ecdc] cursor-pointer transition-colors"
             >
               ルームを退出
             </button>
@@ -428,7 +434,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                 type="button"
                 data-start="true"
                 onClick={onPlayAgain}
-                className="px-5 py-2 rounded font-bold text-sm text-[#091913] bg-[#e5b84b] hover:bg-[#f2cc6c] cursor-pointer"
+                className="px-5 py-2 rounded-[4px] mjs-btn-bevel font-bold text-sm text-[#141008] bg-gradient-to-b from-[#eed07c] to-[#cfa346] hover:from-[#f6dd96] hover:to-[#dbb052] cursor-pointer transition-colors"
               >
                 同じメンバーでもう一戦
               </button>
@@ -443,7 +449,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             <button
               type="button"
               onClick={onReturnTitle}
-              className="px-4 py-2 rounded font-semibold text-sm bg-[#16362a] hover:bg-[#1e4a39] border border-white/20 text-slate-100 cursor-pointer"
+              className="px-4 py-2 rounded-[4px] font-semibold text-sm bg-[#141e36] hover:bg-[#1e2d4f] border border-[#d9b25a]/35 text-[#f3ecdc] cursor-pointer transition-colors"
             >
               タイトルへ
             </button>
@@ -451,7 +457,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               type="button"
               data-start="true"
               onClick={onPlayAgain}
-              className="px-5 py-2 rounded font-bold text-sm text-[#091913] bg-[#e5b84b] hover:bg-[#f2cc6c] cursor-pointer"
+              className="px-5 py-2 rounded-[4px] mjs-btn-bevel font-bold text-sm text-[#141008] bg-gradient-to-b from-[#eed07c] to-[#cfa346] hover:from-[#f6dd96] hover:to-[#dbb052] cursor-pointer transition-colors"
             >
               もう一度対局
             </button>
@@ -461,8 +467,12 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
     >
       <div className="mb-3 text-[11px] text-slate-300/90 flex flex-wrap items-center justify-between gap-2">
         <span>
-          {state.players.length === 3 ? '三人麻雀ルール' : 'Mリーグ公式ルール'}（
-          {state.rules.initialScore.toLocaleString()}点持ち・
+          {state.players.length === 3
+            ? '三人麻雀ルール'
+            : state.rules.headBump
+              ? 'Mリーグ公式ルール'
+              : '一般段位戦ルール'}
+          （{state.rules.initialScore.toLocaleString()}点持ち・
           {state.rules.returnScore.toLocaleString()}点返し）
         </span>
         <span className="font-score text-[#e5b84b]/90">
@@ -496,11 +506,11 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               >
                 <td className="py-2">{r.rank}位</td>
                 <td className="py-2">{r.name}</td>
-                <td className="py-2 text-right font-mono tabular-nums">
+                <td className="py-2 text-right font-score tabular-nums">
                   {r.score.toLocaleString()}
                 </td>
                 <td
-                  className={`py-2 text-right font-mono tabular-nums font-semibold ${
+                  className={`py-2 text-right font-score tabular-nums font-semibold ${
                     r.finalPoints > 0
                       ? 'text-emerald-300'
                       : r.finalPoints < 0
@@ -542,38 +552,51 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
 
 interface StatsModalProps {
   stats: LocalStats;
+  stats3p: LocalStats3p;
+  initialPlayerCount?: 3 | 4;
   onReset: (next: LocalStats) => void;
+  onReset3p: (next: LocalStats3p) => void;
   onOpenDriveSync?: () => void;
   onClose: () => void;
 }
 
 export const StatsModal: React.FC<StatsModalProps> = ({
   stats,
+  stats3p,
+  initialPlayerCount = 4,
   onReset,
+  onReset3p,
   onOpenDriveSync,
   onClose,
 }) => {
+  const [activeMode, setActiveMode] = useState<3 | 4>(initialPlayerCount);
+  const [confirmReset, setConfirmReset] = useState(false);
+
+  const curStats: { games: number; ranks: number[]; bestScore: number } =
+    activeMode === 3 ? stats3p : stats;
+
   const avgRank =
-    stats.games > 0
+    curStats.games > 0
       ? (
-          (stats.ranks[0] * 1 +
-            stats.ranks[1] * 2 +
-            stats.ranks[2] * 3 +
-            stats.ranks[3] * 4) /
-          stats.games
+          curStats.ranks.reduce((acc, cnt, idx) => acc + cnt * (idx + 1), 0) / curStats.games
         ).toFixed(2)
-      : '-';
+      : '—';
+
+  const handleSwitchMode = (next: 3 | 4) => {
+    setActiveMode(next);
+    setConfirmReset(false);
+  };
 
   return (
     <ModalShell
       titleId="stats-title"
       title="ローカル戦績"
-      maxWidthClass="max-w-[460px]"
+      maxWidthClass="max-w-[480px]"
       headerAction={
         <button
           type="button"
           onClick={onClose}
-          className="px-2.5 py-1 text-xs rounded bg-[#16362a] hover:bg-[#1f4b3b] border border-white/20 cursor-pointer"
+          className="px-2.5 py-1 text-xs rounded-[3px] bg-[#141d36] hover:bg-[#1d2a4d] border border-[#d9b25a]/35 text-[#efe8d8] cursor-pointer"
         >
           閉じる
         </button>
@@ -584,46 +607,110 @@ export const StatsModal: React.FC<StatsModalProps> = ({
             <button
               type="button"
               onClick={onOpenDriveSync}
-              className="px-3.5 py-1.5 rounded text-xs font-semibold border border-[#d9b25a]/45 bg-[#18150c] hover:bg-[#241f11] text-[#f5dfa3] cursor-pointer"
+              className="px-3.5 py-1.5 rounded-[3px] text-xs font-semibold border border-[#d9b25a]/45 bg-[#1b1710] hover:bg-[#272115] text-[#f5dfa3] cursor-pointer"
             >
               Googleドライブ同期
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => onReset(resetStats())}
-            className="px-3.5 py-1.5 rounded text-xs font-semibold bg-[#16362a] hover:bg-[#1f4b3b] border border-white/20 cursor-pointer"
-          >
-            戦績リセット
-          </button>
+          {confirmReset ? (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="btn-stats-reset-confirm"
+                onClick={() => {
+                  if (activeMode === 3) {
+                    onReset3p(resetStats3p());
+                  } else {
+                    onReset(resetStats());
+                  }
+                  setConfirmReset(false);
+                }}
+                className="px-3 py-1.5 rounded-[3px] text-xs font-bold bg-[#7a1e24] hover:bg-[#96262e] border border-rose-400/55 text-rose-50 cursor-pointer"
+              >
+                {activeMode === 3 ? '三麻戦績をリセット' : '四麻戦績をリセット'}
+              </button>
+              <button
+                type="button"
+                data-testid="btn-stats-reset-cancel"
+                onClick={() => setConfirmReset(false)}
+                className="px-2.5 py-1.5 rounded-[3px] text-xs font-medium bg-[#141d36] hover:bg-[#1e2a4a] border border-white/20 text-[#e8e1d1] cursor-pointer"
+              >
+                キャンセル
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              data-testid="btn-stats-reset"
+              disabled={curStats.games === 0}
+              onClick={() => setConfirmReset(true)}
+              className="px-3.5 py-1.5 rounded-[3px] text-xs font-semibold bg-[#141d36] hover:bg-[#1d2a4d] border border-white/20 text-[#e8e1d1] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+            >
+              戦績リセット
+            </button>
+          )}
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 rounded text-xs font-bold text-[#091913] bg-[#e5b84b] hover:bg-[#f2cc6c] cursor-pointer"
+            className="px-4 py-1.5 rounded-[3px] text-xs font-bold text-[#141008] bg-[#e5b84b] hover:bg-[#f2cc6c] cursor-pointer"
           >
             閉じる
           </button>
         </>
       }
     >
+      {/* 4p / 3p Mode Segmented Tabs */}
+      <div
+        className="grid grid-cols-2 gap-1 p-1 mb-4 rounded-[4px] border border-white/12 bg-[#0a1020]"
+        role="tablist"
+        aria-label="戦績モード切替"
+      >
+        {(
+          [
+            { value: 4, label: '四人麻雀', testId: 'stats-tab-4p' },
+            { value: 3, label: '三人麻雀', testId: 'stats-tab-3p' },
+          ] as Array<{ value: 3 | 4; label: string; testId: string }>
+        ).map((tab) => (
+          <button
+            key={tab.value}
+            type="button"
+            role="tab"
+            data-testid={tab.testId}
+            aria-selected={activeMode === tab.value}
+            onClick={() => handleSwitchMode(tab.value)}
+            className={`py-1.5 rounded-[3px] text-xs font-bold tracking-wider transition-colors cursor-pointer whitespace-nowrap ${
+              activeMode === tab.value
+                ? 'bg-[#e5b84b] text-[#141008]'
+                : 'text-[#d8d1c1] hover:text-white'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
       <table className="w-full border-collapse text-sm">
         <tbody>
           <tr className="border-b border-white/10">
             <td className="py-2 text-slate-300">総対局数</td>
-            <td className="py-2 text-right font-mono tabular-nums">{stats.games}戦</td>
+            <td className="py-2 text-right font-score tabular-nums">{curStats.games}戦</td>
           </tr>
           <tr className="border-b border-white/10">
-            <td className="py-2 text-slate-300">1位 / 2位 / 3位 / 4位</td>
-            <td className="py-2 text-right font-mono tabular-nums">{stats.ranks.join(' / ')}</td>
+            <td className="py-2 text-slate-300">
+              {activeMode === 3 ? '1位 / 2位 / 3位' : '1位 / 2位 / 3位 / 4位'}
+            </td>
+            <td className="py-2 text-right font-score tabular-nums">
+              {curStats.ranks.join(' / ')}
+            </td>
           </tr>
           <tr className="border-b border-white/10">
             <td className="py-2 text-slate-300">平均順位</td>
-            <td className="py-2 text-right font-mono tabular-nums">{avgRank}</td>
+            <td className="py-2 text-right font-score tabular-nums">{avgRank}</td>
           </tr>
           <tr className="border-b border-white/10">
             <td className="py-2 text-slate-300">最高持ち点</td>
-            <td className="py-2 text-right font-mono tabular-nums">
-              {stats.bestScore.toLocaleString()}点
+            <td className="py-2 text-right font-score tabular-nums">
+              {curStats.games > 0 ? `${curStats.bestScore.toLocaleString()}点` : '—'}
             </td>
           </tr>
         </tbody>
@@ -639,12 +726,14 @@ export const StatsModal: React.FC<StatsModalProps> = ({
 interface PauseModalProps {
   mode: GameMode;
   playerCount: 3 | 4;
+  rulePreset?: FourPlayerRulePreset;
   aiLevel: number;
   tempo: MatchTempo;
   volume: number;
   muted: boolean;
   onChangeMode: (m: GameMode) => void;
   onChangePlayerCount: (n: 3 | 4) => void;
+  onChangeRulePreset?: (r: FourPlayerRulePreset) => void;
   onChangeAiLevel: (lv: number) => void;
   onChangeTempo: (t: MatchTempo) => void;
   onChangeVolume: (v: number) => void;
@@ -669,12 +758,14 @@ const PAUSE_AI_OPTIONS: Array<{ value: number; label: string }> = [
 export const PauseModal: React.FC<PauseModalProps> = ({
   mode,
   playerCount,
+  rulePreset = 'mleague',
   aiLevel,
   tempo,
   volume,
   muted,
   onChangeMode,
   onChangePlayerCount,
+  onChangeRulePreset,
   onChangeAiLevel,
   onChangeTempo,
   onChangeVolume,
@@ -689,10 +780,10 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   isOnline = false,
   onLeaveOnline,
 }) => {
-  const segWrap = 'inline-flex rounded-[3px] border border-white/12 bg-[#0e1613] p-0.5';
+  const segWrap = 'inline-flex rounded-[3px] border border-[#d9b25a]/28 bg-[#0b1022] p-0.5';
   const segBtn = (active: boolean) =>
     `px-3 py-1 rounded-[2px] text-xs font-medium tracking-wide transition-colors cursor-pointer whitespace-nowrap ${
-      active ? 'bg-[#d9b25a] text-[#090e0c] font-bold' : 'text-[#d7d0c0] hover:text-white'
+      active ? 'bg-[#d9b25a] text-[#141008] font-bold' : 'text-[#dcd5c5] hover:text-white'
     }`;
 
   return (
@@ -704,7 +795,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
         <button
           type="button"
           onClick={onResume}
-          className="px-3 py-1 text-xs rounded-[3px] bg-[#121f19] hover:bg-[#1a2e25] border border-[#d9b25a]/30 text-[#e8e1d1] cursor-pointer"
+          className="px-3 py-1 text-xs rounded-[3px] bg-[#141d36] hover:bg-[#1d2a4d] border border-[#d9b25a]/35 text-[#efe8d8] cursor-pointer"
         >
           戻る
         </button>
@@ -716,7 +807,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               <button
                 type="button"
                 onClick={onOpenPractice}
-                className="px-3 py-2 rounded-[3px] text-xs font-medium bg-[#11231b] hover:bg-[#193428] border border-[#d9b25a]/38 text-[#f2dfb0] cursor-pointer whitespace-nowrap"
+                className="px-3 py-2 rounded-[3px] text-xs font-medium bg-[#18213d] hover:bg-[#222f56] border border-[#d9b25a]/42 text-[#f4e2b4] cursor-pointer whitespace-nowrap"
               >
                 何切る
               </button>
@@ -724,7 +815,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             <button
               type="button"
               onClick={onOpenRules}
-              className="px-3 py-2 rounded-[3px] text-xs font-medium bg-[#121b17] hover:bg-[#1a2721] border border-white/15 text-[#e5dfd2] cursor-pointer whitespace-nowrap"
+              className="px-3 py-2 rounded-[3px] text-xs font-medium bg-[#121930] hover:bg-[#1a2445] border border-white/15 text-[#e8e1d1] cursor-pointer whitespace-nowrap"
             >
               役とルール
             </button>
@@ -732,7 +823,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               <button
                 type="button"
                 onClick={onLeaveOnline ?? onReturnTitle}
-                className="px-3 py-2 rounded-[3px] text-xs font-medium bg-[#2a1212] hover:bg-[#3a1818] border border-rose-400/35 text-rose-200 cursor-pointer whitespace-nowrap"
+                className="px-3 py-2 rounded-[3px] text-xs font-medium bg-[#2e1218] hover:bg-[#411a22] border border-rose-400/35 text-rose-200 cursor-pointer whitespace-nowrap"
               >
                 ルームから退出
               </button>
@@ -740,7 +831,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               <button
                 type="button"
                 onClick={onReturnTitle}
-                className="px-3 py-2 rounded-[3px] text-xs font-medium bg-[#121b17] hover:bg-[#1a2721] border border-white/15 text-[#e5dfd2] cursor-pointer whitespace-nowrap"
+                className="px-3 py-2 rounded-[3px] text-xs font-medium bg-[#121930] hover:bg-[#1a2445] border border-white/15 text-[#e8e1d1] cursor-pointer whitespace-nowrap"
               >
                 タイトルへ
               </button>
@@ -751,7 +842,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               <button
                 type="button"
                 onClick={onNewGame}
-                className="px-3.5 py-2 rounded-[3px] text-xs font-semibold bg-[#133b2d] hover:bg-[#1a4f3d] border border-[#3a8063]/55 text-[#f2efe6] cursor-pointer whitespace-nowrap"
+                className="px-3.5 py-2 rounded-[3px] text-xs font-semibold bg-[#182a45] hover:bg-[#223b60] border border-[#d9b25a]/45 text-[#f6f1e4] cursor-pointer whitespace-nowrap"
               >
                 新規対局
               </button>
@@ -759,7 +850,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             <button
               type="button"
               onClick={onResume}
-              className="px-4 py-2 rounded-[3px] text-xs font-bold text-[#090e0c] bg-[#d9b25a] hover:bg-[#e5c270] cursor-pointer whitespace-nowrap"
+              className="px-4 py-2 rounded-[3px] text-xs font-bold text-[#141008] bg-[#d9b25a] hover:bg-[#e5c270] cursor-pointer whitespace-nowrap"
             >
               対局に戻る
             </button>
@@ -769,13 +860,13 @@ export const PauseModal: React.FC<PauseModalProps> = ({
     >
       <div className="flex flex-col gap-4 text-sm">
         {isOnline && (
-          <div className="rounded-[4px] bg-[#0e1b15] border border-[#d9b25a]/30 px-3.5 py-2 text-xs text-[#e5dfd2]">
+          <div className="rounded-[4px] bg-[#111933] border border-[#d9b25a]/32 px-3.5 py-2 text-xs text-[#e8e1d1]">
             オンライン対局中はメニューを開いていても対局タイマーが進行します。ルームから退出すると残りの局はCPUが代打ちします。
           </div>
         )}
 
         {isPracticeMatch && practiceStats && (
-          <div className="rounded-[4px] bg-[#0e1b15] border border-[#d9b25a]/30 px-3.5 py-2 text-xs text-[#e5dfd2] tabular-nums">
+          <div className="rounded-[4px] bg-[#111933] border border-[#d9b25a]/32 px-3.5 py-2 text-xs text-[#e8e1d1] tabular-nums">
             <span className="font-bold text-[#e6c26e]">練習対局中</span>
             <span className="mx-2 text-white/25">·</span>
             最善打 {practiceStats.optimalCount}/{practiceStats.totalDiscards}
@@ -787,7 +878,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
         {!isOnline && (
           <>
             <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-[#c7c0b0] tracking-wider">対局人数（次回から適用）</span>
+              <span className="text-xs text-[#cfc8b6] tracking-wider">対局人数（次回から適用）</span>
               <div className={segWrap} role="group" aria-label="対局人数">
                 <button
                   type="button"
@@ -808,8 +899,34 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               </div>
             </div>
 
+            {playerCount === 4 && onChangeRulePreset && (
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs text-[#cfc8b6] tracking-wider">ルール（次回から適用）</span>
+                <div className={segWrap} role="group" aria-label="4人打ちルール">
+                  <button
+                    type="button"
+                    data-testid="pause-rule-mleague"
+                    aria-pressed={rulePreset === 'mleague'}
+                    onClick={() => onChangeRulePreset('mleague')}
+                    className={segBtn(rulePreset === 'mleague')}
+                  >
+                    Mリーグ
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="pause-rule-dan"
+                    aria-pressed={rulePreset === 'standard_dan'}
+                    onClick={() => onChangeRulePreset('standard_dan')}
+                    className={segBtn(rulePreset === 'standard_dan')}
+                  >
+                    段位戦
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-[#c7c0b0] tracking-wider">対局形式（次回から適用）</span>
+              <span className="text-xs text-[#cfc8b6] tracking-wider">対局形式（次回から適用）</span>
               <div className={segWrap} role="group" aria-label="対局形式">
                 <button
                   type="button"
@@ -831,7 +948,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             </div>
 
             <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-[#c7c0b0] tracking-wider">CPU 強さ（次回から適用）</span>
+              <span className="text-xs text-[#cfc8b6] tracking-wider">CPU 強さ（次回から適用）</span>
               <div className={segWrap} role="group" aria-label="CPU強さ">
                 {PAUSE_AI_OPTIONS.map((opt) => (
                   <button
@@ -850,7 +967,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
         )}
 
         <div className="flex items-center justify-between gap-3 pt-3 border-t border-white/10">
-          <span className="text-xs text-[#c7c0b0] tracking-wider">対局テンポ</span>
+          <span className="text-xs text-[#cfc8b6] tracking-wider">対局テンポ</span>
           <div className={segWrap} role="group" aria-label="対局テンポ">
             <button
               type="button"
@@ -872,7 +989,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
         </div>
 
         <div className="flex items-center justify-between gap-3">
-          <label htmlFor="pause-volume-slider" className="text-xs text-[#c7c0b0] tracking-wider">
+          <label htmlFor="pause-volume-slider" className="text-xs text-[#cfc8b6] tracking-wider">
             効果音ボリューム
           </label>
           <div className="flex items-center gap-2.5">
@@ -882,7 +999,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               className={`px-2 py-1 rounded-[3px] text-[11px] font-medium border cursor-pointer transition-colors ${
                 muted
                   ? 'border-rose-400/50 bg-rose-950/40 text-rose-200'
-                  : 'border-white/15 bg-[#0e1613] text-[#e5dfd2] hover:border-[#d9b25a]/45'
+                  : 'border-white/15 bg-[#0d1428] text-[#e5dfd2] hover:border-[#d9b25a]/45'
               }`}
             >
               {muted ? '消音' : '音声'}
@@ -901,13 +1018,13 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               className="w-28 sm:w-32 accent-[#d9b25a] cursor-pointer"
               aria-label="効果音ボリューム"
             />
-            <span className="w-9 text-right font-mono text-xs text-[#e6c26e] tabular-nums">
+            <span className="w-9 text-right font-score text-xs text-[#e6c26e] tabular-nums">
               {muted ? '0%' : `${Math.round(volume * 100)}%`}
             </span>
           </div>
         </div>
 
-        <div className="pt-3 border-t border-white/10 text-[11px] text-[#9b9587] tracking-wide text-center">
+        <div className="pt-3 border-t border-white/10 text-[11px] text-[#a7a194] tracking-wide text-center">
           操作キー: ←→＋Enter 打牌 · N 抜北 · V 視点 · M 消音 · ? 役一覧 · P ポーズ
         </div>
       </div>
@@ -1368,7 +1485,7 @@ const RankClimaxSplash: React.FC<{
           </>
         )}
 
-        {/* 3) BAIMAN: Crimson Inferno & Golden Phoenix Wings */}
+        {/* 3) BAIMAN: Crimson Maki-e Phoenix Plumes & Sweeping Flame Brushwork */}
         {motif === 'inferno' && (
           <>
             <svg
@@ -1378,36 +1495,38 @@ const RankClimaxSplash: React.FC<{
             >
               <defs>
                 <linearGradient id="phoenixGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor="#fff2b2" stopOpacity="0.98" />
-                  <stop offset="42%" stopColor="#ff7438" stopOpacity="0.92" />
-                  <stop offset="100%" stopColor="#a8120e" stopOpacity="0.42" />
+                  <stop offset="0%" stopColor="#fff4c4" stopOpacity="0.96" />
+                  <stop offset="40%" stopColor="#ff8a42" stopOpacity="0.88" />
+                  <stop offset="100%" stopColor="#991b1b" stopOpacity="0.28" />
                 </linearGradient>
-                <linearGradient id="phoenixInner" x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#ff3b1f" stopOpacity="0.85" />
-                  <stop offset="50%" stopColor="#ffd86b" stopOpacity="0.95" />
-                  <stop offset="100%" stopColor="#ff3b1f" stopOpacity="0.85" />
+                <linearGradient id="phoenixGoldEdge" x1="0%" y1="0%" x2="100%" y2="0%">
+                  <stop offset="0%" stopColor="#ff5a36" stopOpacity="0.4" />
+                  <stop offset="50%" stopColor="#ffe89c" stopOpacity="0.95" />
+                  <stop offset="100%" stopColor="#ff5a36" stopOpacity="0.4" />
                 </linearGradient>
               </defs>
-              {/* Layered Phoenix Wings unfurling behind center stamp */}
-              <g opacity="0.86">
+              {/* Sweeping Sumi-e / Maki-e Phoenix Wing Feathers */}
+              <g opacity="0.88">
                 <path
-                  d="M600,355 C455,320 305,195 95,95 C200,230 305,295 420,332 C260,322 155,272 45,215 C165,335 300,390 450,402 C315,422 215,418 118,390 C250,480 412,492 575,415 Z"
+                  d="M600,350 C470,310 315,180 70,90 C195,215 315,285 450,322 C280,312 165,255 30,200 C170,320 315,375 475,382 C330,405 220,402 105,375 C255,468 425,478 585,402 Z"
                   fill="url(#phoenixGrad)"
                 />
                 <path
-                  d="M600,355 C745,320 895,195 1105,95 C1000,230 895,295 780,332 C940,322 1045,272 1155,215 C1035,335 900,390 750,402 C885,422 985,418 1082,390 C950,480 788,492 625,415 Z"
+                  d="M600,350 C730,310 885,180 1130,90 C1005,215 885,285 750,322 C920,312 1035,255 1170,200 C1030,320 885,375 725,382 C870,405 980,402 1095,375 C945,468 775,478 615,402 Z"
                   fill="url(#phoenixGrad)"
                 />
-                {/* Phoenix Tail Plumes & Crest */}
+                {/* Delicate Gold-Leaf Feather Veins */}
                 <path
-                  d="M600,195 C565,245 535,285 570,335 C585,295 615,295 630,335 C665,285 635,245 600,195 Z"
-                  fill="url(#phoenixInner)"
+                  d="M120,128 C280,218 420,295 575,342 M95,230 C260,305 405,345 568,364 M1080,128 C920,218 780,295 625,342 M1105,230 C940,305 795,345 632,364"
+                  fill="none"
+                  stroke="url(#phoenixGoldEdge)"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  opacity="0.78"
                 />
-                <path
-                  d="M570,420 C515,525 460,600 375,670 C470,615 535,555 595,465 C655,555 720,615 825,670 C740,600 685,525 630,420 Z"
-                  fill="url(#phoenixGrad)"
-                  opacity="0.72"
-                />
+                {/* Radiant Crest Ring */}
+                <circle cx="600" cy="350" r="196" fill="none" stroke="#ffd27a" strokeWidth="1.6" strokeOpacity="0.45" strokeDasharray="10 12" />
+                <circle cx="600" cy="350" r="244" fill="none" stroke="#ff7c4c" strokeWidth="1.2" strokeOpacity="0.34" />
               </g>
             </svg>
             {ACT2_PARTICLES.slice(0, 30).map((p, i) => (
@@ -1419,10 +1538,10 @@ const RankClimaxSplash: React.FC<{
                   {
                     left: p.left,
                     top: `${54 + (i % 5) * 10}%`,
-                    width: `${p.size + 12}px`,
-                    height: `${Math.round((p.size + 12) * 1.5)}px`,
+                    width: `${p.size + 10}px`,
+                    height: `${Math.round((p.size + 10) * 1.45)}px`,
                     '--flame-dx': p.dx2,
-                    '--flame-dx2': `${((i % 7) - 3) * 28}px`,
+                    '--flame-dx2': `${((i % 7) - 3) * 26}px`,
                     '--flame-dur': p.dur,
                     '--flame-delay': p.delay,
                   } as React.CSSProperties
@@ -1431,7 +1550,7 @@ const RankClimaxSplash: React.FC<{
                 <path
                   d="M12 2 C20 12 22 23 12 34 C2 23 4 12 12 2 Z"
                   fill={i % 3 === 0 ? '#ffd166' : i % 3 === 1 ? '#ff6b35' : '#ff3d24'}
-                  opacity="0.92"
+                  opacity="0.9"
                 />
                 <path d="M12 12 C16 18 16 25 12 31 C8 25 8 18 12 12 Z" fill="#fff3c4" opacity="0.78" />
               </svg>
@@ -1439,7 +1558,7 @@ const RankClimaxSplash: React.FC<{
           </>
         )}
 
-        {/* 4) SANBAIMAN: Twin Stylized Japanese Dragons (Azure & Solar Gold) + Aurora Prism */}
+        {/* 4) SANBAIMAN: Twin Maki-e Brushwork Dragon Currents (Azure & Imperial Gold) + Zuiun Clouds */}
         {motif === 'twin_dragon' && (
           <>
             <svg
@@ -1448,91 +1567,71 @@ const RankClimaxSplash: React.FC<{
               className="animate-dragon-sweep absolute inset-0 w-full h-full"
             >
               <defs>
-                <linearGradient id="cyanDragonGrad" x1="0%" y1="100%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#0e7490" stopOpacity="0.65" />
-                  <stop offset="52%" stopColor="#38e8f5" stopOpacity="0.94" />
-                  <stop offset="100%" stopColor="#dffeff" stopOpacity="0.98" />
+                <linearGradient id="cyanCurrentGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+                  <stop offset="0%" stopColor="#0891b2" stopOpacity="0.08" />
+                  <stop offset="35%" stopColor="#22d3ee" stopOpacity="0.65" />
+                  <stop offset="72%" stopColor="#a5f3fc" stopOpacity="0.92" />
+                  <stop offset="100%" stopColor="#ecfeff" stopOpacity="0.15" />
                 </linearGradient>
-                <linearGradient id="goldDragonGrad2" x1="100%" y1="0%" x2="0%" y2="100%">
-                  <stop offset="0%" stopColor="#b45309" stopOpacity="0.65" />
-                  <stop offset="52%" stopColor="#fbbf24" stopOpacity="0.94" />
-                  <stop offset="100%" stopColor="#fff9d6" stopOpacity="0.98" />
+                <linearGradient id="goldCurrentGrad" x1="100%" y1="0%" x2="0%" y2="100%">
+                  <stop offset="0%" stopColor="#b45309" stopOpacity="0.08" />
+                  <stop offset="35%" stopColor="#f59e0b" stopOpacity="0.68" />
+                  <stop offset="72%" stopColor="#fde68a" stopOpacity="0.94" />
+                  <stop offset="100%" stopColor="#fffbeb" stopOpacity="0.15" />
                 </linearGradient>
+                <radialGradient id="sanbaiCrestGlow" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stopColor="#a5f3fc" stopOpacity="0.28" />
+                  <stop offset="55%" stopColor="#f59e0b" stopOpacity="0.12" />
+                  <stop offset="100%" stopColor="#050814" stopOpacity="0" />
+                </radialGradient>
               </defs>
 
-              {/* AZURE CELESTIAL DRAGON (Left sweeping up-right with horned head & whiskers) */}
-              <g opacity="0.92">
-                {/* Serpentine coiling body */}
-                <path
-                  d="M-30,610 C75,540 90,340 200,220 C275,140 365,140 435,175 C410,192 385,212 365,235 C305,198 250,210 212,265 C155,345 190,465 110,565 C75,610 25,650 -20,675 Z"
-                  fill="url(#cyanDragonGrad)"
-                  stroke="#083344"
-                  strokeWidth="3"
-                />
-                {/* Dorsal mane spikes */}
-                <path
-                  d="M55,515 L20,475 L78,445 L58,395 L112,368 L98,308 L152,272 L152,208 L215,186 L245,134 L310,145 L350,115 L395,145"
-                  fill="none"
-                  stroke="#d6ffff"
-                  strokeWidth="5"
-                  strokeLinejoin="miter"
-                  strokeOpacity="0.88"
-                />
-                {/* Fierce Dragon Head facing right-center */}
-                <path
-                  d="M368,158 L412,112 L396,154 L468,144 L518,168 L482,190 L442,188 L494,218 L442,226 L384,216 L358,195 Z"
-                  fill="#9efaff"
-                  stroke="#083344"
-                  strokeWidth="3"
-                />
-                {/* Antler horns */}
-                <path d="M378,152 L320,86 M350,120 L368,84 M394,142 L356,64" fill="none" stroke="#e8ffff" strokeWidth="6" strokeLinecap="round" />
-                {/* Glowing Eye & Fangs */}
-                <polygon points="424,162 446,158 438,172" fill="#fff7cc" />
-                <path d="M472,188 L480,204 L488,188 M454,190 L460,203 L466,190" fill="#ffffff" />
-                {/* Flowing Calligraphy Whiskers */}
-                <path d="M498,176 C560,152 605,172 652,135" fill="none" stroke="#aefaff" strokeWidth="3.5" strokeLinecap="round" />
-                <path d="M482,216 C535,235 585,222 630,252" fill="none" stroke="#5ce1e6" strokeWidth="3" strokeLinecap="round" />
-              </g>
+              <circle cx="600" cy="350" r="320" fill="url(#sanbaiCrestGlow)" />
 
-              {/* SOLAR GOLD DRAGON (Right sweeping down-left with horned head & whiskers) */}
-              <g opacity="0.92">
-                <path
-                  d="M1230,90 C1125,160 1110,360 1000,480 C925,560 835,560 765,525 C790,508 815,488 835,465 C895,502 950,490 988,435 C1045,355 1010,235 1090,135 C1125,90 1175,50 1220,25 Z"
-                  fill="url(#goldDragonGrad2)"
-                  stroke="#451a03"
-                  strokeWidth="3"
-                />
-                <path
-                  d="M1145,185 L1180,225 L1122,255 L1142,305 L1088,332 L1102,392 L1048,428 L1048,492 L985,514 L955,566 L890,555 L850,585 L805,555"
-                  fill="none"
-                  stroke="#fff8d6"
-                  strokeWidth="5"
-                  strokeLinejoin="miter"
-                  strokeOpacity="0.88"
-                />
-                {/* Fierce Dragon Head facing left-center */}
-                <path
-                  d="M832,542 L788,588 L804,546 L732,556 L682,532 L718,510 L758,512 L706,482 L758,474 L816,484 L842,505 Z"
-                  fill="#ffe894"
-                  stroke="#451a03"
-                  strokeWidth="3"
-                />
-                <path d="M822,548 L880,614 M850,580 L832,616 M806,558 L844,636" fill="none" stroke="#fff7cc" strokeWidth="6" strokeLinecap="round" />
-                <polygon points="776,538 754,542 762,528" fill="#5ce1e6" />
-                <path d="M728,512 L720,496 L712,512 M746,510 L740,497 L734,510" fill="#ffffff" />
-                <path d="M702,524 C640,548 595,528 548,565" fill="none" stroke="#ffe894" strokeWidth="3.5" strokeLinecap="round" />
-                <path d="M718,484 C665,465 615,478 570,448" fill="none" stroke="#fbbf24" strokeWidth="3" strokeLinecap="round" />
+              {/* Twin Intertwining Calligraphic Brush Currents (陰陽双龍の筆致) */}
+              <path
+                d="M-60,640 C130,520 190,260 390,155 C555,68 745,105 935,195 C1065,256 1150,210 1260,120 C1155,260 1035,315 895,245 C725,160 555,142 425,212 C255,302 215,545 15,690 Z"
+                fill="url(#cyanCurrentGrad)"
+              />
+              <path
+                d="M1260,60 C1070,180 1010,440 810,545 C645,632 455,595 265,505 C135,444 50,490 -60,580 C45,440 165,385 305,455 C475,540 645,558 775,488 C945,398 985,155 1185,10 Z"
+                fill="url(#goldCurrentGrad)"
+              />
+
+              {/* Fine Gold & Cyan Ink-Wash Filaments */}
+              <path
+                d="M-30,610 C175,485 235,235 430,138 C600,52 795,108 1190,165"
+                fill="none"
+                stroke="#cffafe"
+                strokeWidth="2.5"
+                strokeOpacity="0.72"
+                strokeLinecap="round"
+              />
+              <path
+                d="M1230,90 C1025,215 965,465 770,562 C600,648 405,592 10,535"
+                fill="none"
+                stroke="#fef08a"
+                strokeWidth="2.5"
+                strokeOpacity="0.72"
+                strokeLinecap="round"
+              />
+
+              {/* Traditional Auspicious Clouds (瑞雲) framing corners */}
+              <g fill="none" strokeWidth="2.2" strokeLinecap="round" opacity="0.58">
+                <path d="M55,155 C95,120 165,122 195,152 C228,128 288,136 310,168 L365,168" stroke="#67e8f9" />
+                <path d="M84,186 C135,164 202,168 242,192 L322,192" stroke="#a5f3fc" />
+                <path d="M1145,545 C1105,580 1035,578 1005,548 C972,572 912,564 890,532 L835,532" stroke="#fcd34d" />
+                <path d="M1116,514 C1065,536 998,532 958,508 L878,508" stroke="#fef08a" />
               </g>
             </svg>
-            {/* Looping Hexagonal Aurora Prism Rings */}
+            {/* Refined Hexagonal Geometric Crest Rings */}
             <svg
               viewBox="0 0 600 600"
-              className="animate-prism-burst pointer-events-none absolute left-1/2 top-1/2 -ml-[280px] -mt-[280px] w-[560px] h-[560px]"
+              className="animate-prism-burst pointer-events-none absolute left-1/2 top-1/2 -ml-[280px] -mt-[280px] w-[560px] h-[560px] opacity-75"
               style={{ '--prism-delay': '-0.35s' } as React.CSSProperties}
             >
-              <polygon points="300,30 534,165 534,435 300,570 66,435 66,165" fill="none" stroke="#5ce1e6" strokeWidth="4.5" strokeOpacity="0.88" />
-              <polygon points="300,72 498,186 498,414 300,528 102,414 102,186" fill="none" stroke="#ffdf73" strokeWidth="3" strokeOpacity="0.85" />
+              <polygon points="300,34 530,167 530,433 300,566 70,433 70,167" fill="none" stroke="#67e8f9" strokeWidth="2.5" strokeOpacity="0.82" />
+              <polygon points="300,72 498,186 498,414 300,528 102,414 102,186" fill="none" stroke="#fde047" strokeWidth="1.8" strokeOpacity="0.8" />
             </svg>
             {ACT2_PARTICLES.map((p, i) => (
               <span
@@ -1544,7 +1643,7 @@ const RankClimaxSplash: React.FC<{
                     top: p.top,
                     width: `${p.size}px`,
                     height: `${p.size}px`,
-                    backgroundColor: i % 2 === 0 ? '#5ce1e6' : '#ffdf73',
+                    backgroundColor: i % 2 === 0 ? '#67e8f9' : '#fde047',
                     clipPath: 'polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%)',
                     '--flame-dx': p.dx2,
                     '--flame-dx2': p.dx,
@@ -1557,7 +1656,7 @@ const RankClimaxSplash: React.FC<{
           </>
         )}
 
-        {/* 5) YAKUMAN: Imperial Japanese Golden Dragon + Sacred Pearl + Golden Lightning + Meteor Storm */}
+        {/* 5) YAKUMAN: Imperial Maki-e Gold-Leaf Brushwork, Sacred Sunburst, Zuiun Clouds & Golden Lightning */}
         {motif === 'golden_dragon' && (
           <>
             <svg
@@ -1566,97 +1665,92 @@ const RankClimaxSplash: React.FC<{
               className="animate-dragon-sweep absolute inset-0 w-full h-full"
             >
               <defs>
-                <linearGradient id="imperialDragon" x1="0%" y1="100%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#991b1b" stopOpacity="0.72" />
-                  <stop offset="32%" stopColor="#d97706" stopOpacity="0.94" />
-                  <stop offset="68%" stopColor="#ffd754" stopOpacity="0.98" />
-                  <stop offset="100%" stopColor="#fffbe0" stopOpacity="1" />
+                <linearGradient id="imperialMakiGold" x1="0%" y1="100%" x2="100%" y2="0%">
+                  <stop offset="0%" stopColor="#7c1d13" stopOpacity="0.18" />
+                  <stop offset="28%" stopColor="#d97706" stopOpacity="0.72" />
+                  <stop offset="62%" stopColor="#f7d560" stopOpacity="0.96" />
+                  <stop offset="86%" stopColor="#fff8d6" stopOpacity="0.92" />
+                  <stop offset="100%" stopColor="#f59e0b" stopOpacity="0.12" />
                 </linearGradient>
-                <radialGradient id="sacredPearl" cx="42%" cy="38%" r="58%">
-                  <stop offset="0%" stopColor="#ffffff" />
-                  <stop offset="48%" stopColor="#fff3b0" />
-                  <stop offset="82%" stopColor="#f59e0b" />
-                  <stop offset="100%" stopColor="#ef4444" stopOpacity="0.2" />
+                <linearGradient id="imperialCrimsonGold" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor="#991b1b" stopOpacity="0.12" />
+                  <stop offset="45%" stopColor="#dc2626" stopOpacity="0.58" />
+                  <stop offset="82%" stopColor="#f59e0b" stopOpacity="0.78" />
+                  <stop offset="100%" stopColor="#fef3c7" stopOpacity="0.1" />
+                </linearGradient>
+                <radialGradient id="imperialCrestHalo" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stopColor="#fff4bf" stopOpacity="0.34" />
+                  <stop offset="48%" stopColor="#e5a934" stopOpacity="0.16" />
+                  <stop offset="100%" stopColor="#090608" stopOpacity="0" />
                 </radialGradient>
               </defs>
 
-              {/* Coiling Imperial Dragon Body sweeping dynamically across the sky */}
-              <path
-                d="M-60,655 C85,610 155,445 255,305 C355,165 480,145 610,190 C705,222 775,180 840,138 L868,192 C785,258 680,295 575,260 C465,224 385,255 315,365 C245,475 190,625 25,695 Z"
-                fill="url(#imperialDragon)"
-                stroke="#3b1206"
-                strokeWidth="3.5"
-              />
-              {/* Lower Coiling Tail & Flame Mane */}
-              <path
-                d="M520,455 C660,415 795,465 925,530 C1025,580 1135,555 1230,480 C1145,605 1015,650 885,600 C765,555 645,495 510,515 Z"
-                fill="url(#imperialDragon)"
-                opacity="0.78"
-              />
-              {/* Glowing Inner Spine Line */}
-              <path
-                d="M15,645 C140,565 205,400 295,295 C385,190 495,185 605,220 C695,248 765,220 835,172"
-                fill="none"
-                stroke="#fff7cf"
-                strokeWidth="5"
-                strokeOpacity="0.75"
-                strokeLinecap="round"
-              />
-              {/* Jagged Golden Dorsal Ridge Spikes */}
-              <path
-                d="M145,490 L118,430 L185,405 L178,335 L245,308 L255,235 L330,222 L365,152 L440,168 L495,112 L565,152 L635,118 L695,168 L765,118 L815,152"
-                fill="none"
-                stroke="#ffe999"
-                strokeWidth="5.5"
-                strokeLinejoin="miter"
-              />
+              {/* Soft Imperial Aureole behind Centerpiece */}
+              <circle cx="600" cy="350" r="350" fill="url(#imperialCrestHalo)" />
 
-              {/* Fierce Imperial Dragon Head (Upper Right facing the Sacred Pearl) */}
-              <g transform="translate(805 110)">
-                {/* Swept Imperial Antlers */}
-                <path
-                  d="M20,45 L-42,-36 M-8,8 L18,-28 M42,32 L8,-58 M24,-12 L52,-42"
-                  fill="none"
-                  stroke="#fff5c2"
-                  strokeWidth="7"
-                  strokeLinecap="round"
-                />
-                {/* Cranium, Snout & Roaring Lower Jaw */}
-                <path
-                  d="M0,45 L58,8 L128,16 L186,44 L145,68 L94,64 L162,106 L96,118 L28,104 L-8,76 Z"
-                  fill="url(#imperialDragon)"
-                  stroke="#3b1206"
-                  strokeWidth="3.5"
-                />
-                {/* Blazing Crimson Eye & Brow Ridge */}
-                <path d="M56,36 L98,28 L86,52 L54,48 Z" fill="#dc2626" stroke="#fff7cf" strokeWidth="2" />
-                <circle cx="77" cy="40" r="5" fill="#fffbeb" />
-                {/* Sharp White Fangs */}
-                <path d="M132,64 L140,86 L150,66 M108,65 L115,83 L123,65 M122,110 L132,92 L140,108" fill="#ffffff" />
-                {/* Flowing Imperial Whiskers */}
-                <path d="M168,52 C232,20 278,44 332,6" fill="none" stroke="#ffea8a" strokeWidth="4.5" strokeLinecap="round" />
-                <path d="M148,102 C210,128 265,108 320,148" fill="none" stroke="#f59e0b" strokeWidth="3.8" strokeLinecap="round" />
+              {/* Concentric Japanese Gold-Leaf Enso & Geometric Rim (金箔円相) */}
+              <g transform="translate(600 350)" opacity="0.72">
+                <circle cx="0" cy="0" r="248" fill="none" stroke="#f7d560" strokeWidth="2.2" strokeOpacity="0.52" />
+                <circle cx="0" cy="0" r="264" fill="none" stroke="#f59e0b" strokeWidth="1.2" strokeOpacity="0.38" strokeDasharray="12 10" />
+                <circle cx="0" cy="0" r="198" fill="none" stroke="#fff3c4" strokeWidth="1.5" strokeOpacity="0.36" strokeDasharray="4 8" />
               </g>
 
-              {/* Radiant Sacred Dragon Pearl (宝珠) with Flame Aura */}
-              <g transform="translate(1070 158)">
-                <circle cx="0" cy="0" r="64" fill="none" stroke="#ffdf6e" strokeWidth="2.5" strokeOpacity="0.62" strokeDasharray="12 8" />
-                <circle cx="0" cy="0" r="46" fill="none" stroke="#fff7cf" strokeWidth="2" strokeOpacity="0.82" />
-                <circle cx="0" cy="0" r="30" fill="url(#sacredPearl)" />
+              {/* Sweeping Sumi-e / Maki-e Ascendant Gold Brush Ribbon (昇龍の筆勢) */}
+              <path
+                d="M-80,685 C105,600 175,380 325,220 C465,70 660,55 865,135 C995,186 1110,160 1265,65 C1155,215 1015,265 845,205 C655,138 495,168 380,295 C255,432 200,618 20,720 Z"
+                fill="url(#imperialMakiGold)"
+              />
+              {/* Secondary Counter-Sweep Crimson-Gold Ribbon */}
+              <path
+                d="M-60,490 C135,440 275,525 465,575 C675,630 895,605 1245,455 C1085,605 845,675 565,632 C345,598 165,515 -40,565 Z"
+                fill="url(#imperialCrimsonGold)"
+              />
+
+              {/* Crisp Maki-e Gold Hairline Accents & Dry-Brush Splatter Trails */}
+              <path
+                d="M-20,655 C155,548 220,340 365,200 C505,65 715,82 1195,112"
+                fill="none"
+                stroke="#fff7cf"
+                strokeWidth="3.2"
+                strokeOpacity="0.82"
+                strokeLinecap="round"
+              />
+              <path
+                d="M95,670 C245,575 310,372 448,242 C578,120 770,140 1165,172"
+                fill="none"
+                stroke="#f59e0b"
+                strokeWidth="1.8"
+                strokeOpacity="0.62"
+                strokeLinecap="round"
+              />
+
+              {/* Traditional Layered Auspicious Clouds (金箔瑞雲) in Upper-Left & Lower-Right */}
+              <g fill="none" strokeLinecap="round" opacity="0.68">
+                <path d="M38,142 C85,102 162,106 198,142 C238,112 312,122 338,158 L412,158" stroke="#fde68a" strokeWidth="2.6" />
+                <path d="M68,176 C125,150 205,154 252,182 L352,182" stroke="#f59e0b" strokeWidth="1.8" />
+                <path d="M1162,556 C1115,596 1038,592 1002,556 C962,586 888,576 862,540 L788,540" stroke="#fde68a" strokeWidth="2.6" />
+                <path d="M1132,522 C1075,548 995,544 948,516 L848,516" stroke="#f59e0b" strokeWidth="1.8" />
+              </g>
+
+              {/* Corner Japanese Gold-Leaf Sparkle Stars */}
+              <g fill="#fff8d6" opacity="0.85">
+                <polygon points="1030,130 1035,146 1051,151 1035,156 1030,172 1025,156 1009,151 1025,146" />
+                <polygon points="182,535 186,548 199,552 186,556 182,569 178,556 165,552 178,548" />
+                <polygon points="945,212 948,221 957,224 948,227 945,236 942,227 933,224 942,221" />
               </g>
             </svg>
 
-            {/* Looping Twin Imperial Golden Lightning Arcs */}
-            <svg viewBox="0 0 1200 700" preserveAspectRatio="xMidYMid slice" className="absolute inset-0 w-full h-full">
-              <g className="animate-lightning-flash" style={{ '--bolt-delay': '-0.18s', '--bolt-dur': '960ms' } as React.CSSProperties}>
-                <path d="M150,-20 L240,185 L190,208 L345,435 L298,462 L465,715" fill="none" stroke="#f59e0b" strokeWidth="14" strokeOpacity="0.56" />
-                <path d="M150,-20 L240,185 L190,208 L345,435 L298,462 L465,715" fill="none" stroke="#ffea8a" strokeWidth="6" strokeOpacity="0.96" />
-                <path d="M150,-20 L240,185 L190,208 L345,435 L298,462 L465,715" fill="none" stroke="#ffffff" strokeWidth="2.4" />
+            {/* Twin Refined Imperial Gold-White Lightning Slash Accents */}
+            <svg viewBox="0 0 1200 700" preserveAspectRatio="xMidYMid slice" className="absolute inset-0 w-full h-full opacity-82">
+              <g className="animate-lightning-flash" style={{ '--bolt-delay': '-0.18s', '--bolt-dur': '1100ms' } as React.CSSProperties}>
+                <path d="M145,-20 L235,185 L192,206 L338,435 L298,458 L455,715" fill="none" stroke="#f59e0b" strokeWidth="10" strokeOpacity="0.42" />
+                <path d="M145,-20 L235,185 L192,206 L338,435 L298,458 L455,715" fill="none" stroke="#ffea8a" strokeWidth="3.5" strokeOpacity="0.92" />
+                <path d="M145,-20 L235,185 L192,206 L338,435 L298,458 L455,715" fill="none" stroke="#ffffff" strokeWidth="1.6" />
               </g>
-              <g className="animate-lightning-flash" style={{ '--bolt-delay': '-0.54s', '--bolt-dur': '900ms' } as React.CSSProperties}>
-                <path d="M1050,-20 L960,185 L1010,208 L855,435 L902,462 L735,715" fill="none" stroke="#ef4444" strokeWidth="14" strokeOpacity="0.48" />
-                <path d="M1050,-20 L960,185 L1010,208 L855,435 L902,462 L735,715" fill="none" stroke="#ffea8a" strokeWidth="6" strokeOpacity="0.96" />
-                <path d="M1050,-20 L960,185 L1010,208 L855,435 L902,462 L735,715" fill="none" stroke="#ffffff" strokeWidth="2.4" />
+              <g className="animate-lightning-flash" style={{ '--bolt-delay': '-0.58s', '--bolt-dur': '1040ms' } as React.CSSProperties}>
+                <path d="M1055,-20 L965,185 L1008,206 L862,435 L902,458 L745,715" fill="none" stroke="#dc2626" strokeWidth="10" strokeOpacity="0.38" />
+                <path d="M1055,-20 L965,185 L1008,206 L862,435 L902,458 L745,715" fill="none" stroke="#ffea8a" strokeWidth="3.5" strokeOpacity="0.92" />
+                <path d="M1055,-20 L965,185 L1008,206 L862,435 L902,458 L745,715" fill="none" stroke="#ffffff" strokeWidth="1.6" />
               </g>
             </svg>
             {ACT2_PARTICLES.map((p, i) => (
@@ -1707,16 +1801,16 @@ const RankClimaxSplash: React.FC<{
           <svg
             aria-hidden="true"
             viewBox="0 0 760 220"
-            className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[560px] sm:w-[760px] h-[180px] sm:h-[220px] opacity-70"
+            className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[560px] sm:w-[760px] h-[180px] sm:h-[220px] opacity-75"
           >
             <path
               d="M42,126 C115,58 245,38 380,46 C515,54 640,34 722,102 C670,164 535,188 382,178 C228,168 112,186 42,126 Z"
               fill="#05060a"
-              opacity="0.72"
+              opacity="0.78"
             />
-            <circle cx="96" cy="64" r="7" fill="#05060a" opacity="0.6" />
-            <circle cx="678" cy="158" r="9" fill="#05060a" opacity="0.6" />
-            <circle cx="652" cy="52" r="5" fill="#05060a" opacity="0.55" />
+            <circle cx="96" cy="64" r="7" fill="#05060a" opacity="0.62" />
+            <circle cx="678" cy="158" r="9" fill="#05060a" opacity="0.62" />
+            <circle cx="652" cy="52" r="5" fill="#05060a" opacity="0.58" />
           </svg>
 
           {/* Sweeping Diagonal Specular Glare */}
@@ -1727,39 +1821,39 @@ const RankClimaxSplash: React.FC<{
           {/* Poetic Subtitle Kicker */}
           <div className="mb-3 flex items-center gap-3.5">
             <span className={`h-[1.5px] w-12 sm:w-20 bg-gradient-to-r from-transparent ${cfg.bandBorderClass} to-transparent`} />
-            <span className={`font-serif-jp text-xs sm:text-base font-bold tracking-[0.38em] pl-[0.38em] ${cfg.subtitleClass}`}>
+            <span className={`font-wa-title text-xs sm:text-base font-bold tracking-[0.38em] pl-[0.38em] ${cfg.subtitleClass}`}>
               {tierSubtitle}
             </span>
             <span className={`h-[1.5px] w-12 sm:w-20 bg-gradient-to-r from-transparent ${cfg.bandBorderClass} to-transparent`} />
           </div>
 
-          {/* Giant Mahjong Soul-Style Brush-Calligraphy Rank Stamp + Echo + Hanko Seal */}
+          {/* Giant Japanese Brush-Calligraphy Rank Stamp + Echo + Hanko Seal */}
           <div className="relative inline-flex items-center justify-center">
             {/* Ghost Echo Expansion */}
             <span
               aria-hidden="true"
-              className={`animate-rank-echo pointer-events-none absolute inset-0 flex items-center justify-center font-serif-jp font-black whitespace-nowrap ${
+              className={`animate-rank-echo pointer-events-none absolute inset-0 flex items-center justify-center font-brush whitespace-nowrap ${
                 tierLabel.length >= 4
-                  ? 'text-[4.6rem] sm:text-[7.2rem]'
+                  ? 'text-[4.8rem] sm:text-[7.5rem]'
                   : tierLabel.length === 3
-                    ? 'text-[5.2rem] sm:text-[8.2rem]'
-                    : 'text-[6rem] sm:text-[9.6rem]'
-              } tracking-[0.18em] pl-[0.18em] ${cfg.stampTextClass} opacity-65`}
+                    ? 'text-[5.4rem] sm:text-[8.6rem]'
+                    : 'text-[6.2rem] sm:text-[10rem]'
+              } tracking-[0.16em] pl-[0.16em] ${cfg.stampTextClass} opacity-65`}
             >
               {tierLabel}
             </span>
 
             {/* Main Slamming Kanji */}
             <div
-              className={`animate-rank-stamp relative font-serif-jp font-black leading-none whitespace-nowrap ${
+              className={`animate-rank-stamp relative font-brush leading-none whitespace-nowrap ${
                 tierLabel.length >= 4
-                  ? 'text-[4.6rem] sm:text-[7.2rem]'
+                  ? 'text-[4.8rem] sm:text-[7.5rem]'
                   : tierLabel.length === 3
-                    ? 'text-[5.2rem] sm:text-[8.2rem]'
-                    : 'text-[6rem] sm:text-[9.6rem]'
-              } tracking-[0.18em] pl-[0.18em] ${cfg.stampTextClass}`}
+                    ? 'text-[5.4rem] sm:text-[8.6rem]'
+                    : 'text-[6.2rem] sm:text-[10rem]'
+              } tracking-[0.16em] pl-[0.16em] ${cfg.stampTextClass}`}
               style={{
-                textShadow: `0 2px 0 rgba(8,6,10,0.92), 0 -2px 0 rgba(8,6,10,0.82), 2px 0 0 rgba(8,6,10,0.88), -2px 0 0 rgba(8,6,10,0.88), ${cfg.stampShadow}`,
+                textShadow: `0 3px 0 rgba(8,6,10,0.94), 0 -2px 0 rgba(8,6,10,0.84), 2px 0 0 rgba(8,6,10,0.88), -2px 0 0 rgba(8,6,10,0.88), ${cfg.stampShadow}`,
               }}
             >
               {tierLabel}
@@ -1767,7 +1861,7 @@ const RankClimaxSplash: React.FC<{
 
             {/* Traditional Japanese Hanko Seal slamming beside the rank */}
             <div
-              className={`animate-seal-slam ml-3 sm:ml-5 w-12 h-12 sm:w-16 sm:h-16 rounded-[4px] border-2 flex items-center justify-center font-serif-jp font-black text-2xl sm:text-3xl shadow-[0_8px_28px_rgba(0,0,0,0.65)] ${cfg.sealBgClass}`}
+              className={`animate-seal-slam ml-3 sm:ml-5 w-12 h-12 sm:w-16 sm:h-16 rounded-[4px] border-2 flex items-center justify-center font-wa-title font-extrabold text-2xl sm:text-3xl shadow-[0_8px_28px_rgba(0,0,0,0.65)] ${cfg.sealBgClass}`}
             >
               {cfg.sealChar}
             </div>
@@ -1779,7 +1873,7 @@ const RankClimaxSplash: React.FC<{
             {hanText && (
               <>
                 <span className="text-[#d9b25a]/65">·</span>
-                <span className="font-mono tabular-nums text-[#ffe696]">{hanText}</span>
+                <span className="font-score tabular-nums text-[#ffe696]">{hanText}</span>
               </>
             )}
           </div>
@@ -2392,10 +2486,10 @@ export const WinCinematicOverlay: React.FC<WinCinematicOverlayProps> = ({
         </div>
       )}
 
-      {/* Solid High-Contrast Lacquer Core Panel */}
+      {/* Solid High-Contrast Deep Indigo Lacquer Core Panel */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`relative z-10 w-full max-w-[730px] max-h-[92vh] overflow-y-auto rounded-[5px] bg-[#080d0b] border text-[#f3ecdc] ${theme.panelBorderClass} ${
+        className={`relative z-10 w-full max-w-[730px] max-h-[92vh] overflow-y-auto rounded-[5px] bg-[#0a101d] border text-[#f3ecdc] ${theme.panelBorderClass} ${
           preset.stampImpact && stampLocked ? 'animate-panel-impact' : ''
         }`}
       >
@@ -2482,7 +2576,7 @@ export const WinCinematicOverlay: React.FC<WinCinematicOverlayProps> = ({
               )}
             </div>
 
-            <div className="text-xs text-[#d9b25a]/85 font-mono tracking-wider tabular-nums">
+            <div className="text-xs text-[#d9b25a]/85 font-score tracking-wider tabular-nums">
               {getRoundLabel(state)}
               {state.honba > 0 ? ` · ${state.honba}本場` : ''}
             </div>
@@ -2492,7 +2586,7 @@ export const WinCinematicOverlay: React.FC<WinCinematicOverlayProps> = ({
           {preset.tierSubtitle && (
             <div className="flex items-center justify-center gap-3 mb-1">
               <span className="h-[1px] w-10 bg-gradient-to-r from-transparent to-[#e8c674]/60" aria-hidden="true" />
-              <span className={`font-serif-jp text-[11px] sm:text-xs font-semibold tracking-[0.28em] pl-[0.28em] ${theme.subtitleColorClass}`}>
+              <span className={`font-wa-title text-[11px] sm:text-xs font-semibold tracking-[0.28em] pl-[0.28em] ${theme.subtitleColorClass}`}>
                 {preset.tierSubtitle}
               </span>
               <span className="h-[1px] w-10 bg-gradient-to-l from-transparent to-[#e8c674]/60" aria-hidden="true" />
@@ -2509,7 +2603,7 @@ export const WinCinematicOverlay: React.FC<WinCinematicOverlayProps> = ({
                 />
               )}
               <div
-                className={`relative text-4xl sm:text-5xl font-extrabold tracking-[0.22em] pl-[0.22em] font-serif-jp ${theme.titleColorClass} ${
+                className={`relative text-4xl sm:text-5xl tracking-[0.2em] pl-[0.2em] font-brush ${theme.titleColorClass} ${
                   !reducedMotion
                     ? stampLocked
                       ? 'animate-win-stamp'
@@ -2525,12 +2619,12 @@ export const WinCinematicOverlay: React.FC<WinCinematicOverlayProps> = ({
                 !reducedMotion && revealDone ? 'animate-score-pop' : ''
               }`}
             >
-              <span className="text-3xl sm:text-4xl font-bold font-mono text-[#faf5ea] tabular-nums drop-shadow-[0_2px_12px_rgba(240,204,116,0.28)]">
+              <span className="text-3xl sm:text-4xl font-bold font-score text-[#faf5ea] tabular-nums drop-shadow-[0_2px_12px_rgba(240,204,116,0.28)]">
                 {displayScore.toLocaleString()}
               </span>
               <span className="text-sm text-[#e6c26e] font-semibold">点</span>
               {sc && !sc.isYakuman && (
-                <span className="text-xs sm:text-sm text-[#c4beae] font-mono ml-1.5">
+                <span className="text-xs sm:text-sm text-[#c4beae] font-score ml-1.5">
                   ({sc.han}翻 {sc.fu}符)
                 </span>
               )}
@@ -2559,7 +2653,7 @@ export const WinCinematicOverlay: React.FC<WinCinematicOverlayProps> = ({
 
           {/* Sequential Yaku List */}
           {sc && sc.yakuList.length > 0 && (
-            <div className="rounded-[4px] border border-[#d9b25a]/25 bg-[#0d1411] p-3.5 mb-4">
+            <div className="rounded-[4px] border border-[#d9b25a]/25 bg-[#0f1728] p-3.5 mb-4">
               <div
                 className={`grid grid-cols-1 ${
                   sc.yakuList.length > 1 ? 'sm:grid-cols-2' : ''
@@ -2575,7 +2669,7 @@ export const WinCinematicOverlay: React.FC<WinCinematicOverlayProps> = ({
                       }`}
                     >
                       <span className="text-[#f0eadc] font-medium tracking-wide">{y.name}</span>
-                      <span className="font-mono text-[#f0cc74] font-bold tabular-nums">
+                      <span className="font-score text-[#f0cc74] font-bold tabular-nums">
                         {sc.isYakuman ? '役満' : `${y.han}翻`}
                       </span>
                     </div>
@@ -2605,14 +2699,14 @@ export const WinCinematicOverlay: React.FC<WinCinematicOverlayProps> = ({
                     key={p.seat}
                     className={`rounded-[4px] px-2.5 py-2 border text-xs ${
                       p.seat === winner.seat
-                        ? 'border-[#d9b25a]/50 bg-[#121e18]'
+                        ? 'border-[#d9b25a]/55 bg-[#15223b]'
                         : p.seat === result.loserSeat
-                          ? 'border-[#c43b35]/45 bg-[#1a0d0e]'
-                          : 'border-white/10 bg-[#0c1210]'
+                          ? 'border-[#c43b35]/50 bg-[#221015]'
+                          : 'border-white/12 bg-[#0e1524]'
                     }`}
                   >
                     <div className="text-[11px] text-[#c7c0b0] truncate">{p.name}</div>
-                    <div className="mt-0.5 flex items-baseline justify-between gap-1 font-mono tabular-nums">
+                    <div className="mt-0.5 flex items-baseline justify-between gap-1 font-score tabular-nums">
                       <span className="font-bold text-[#f4efe3]">
                         {p.score.toLocaleString()}
                       </span>
@@ -2627,7 +2721,7 @@ export const WinCinematicOverlay: React.FC<WinCinematicOverlayProps> = ({
           )}
 
           {unifiedSingleWin && isPracticeMatch && practiceStats && practiceStats.totalDiscards > 0 && (
-            <div className="mb-4 px-3 py-2 rounded-[4px] border border-[#d9b25a]/22 bg-[#0c1611] flex flex-wrap items-center justify-between gap-2 text-xs text-[#d8d2c3] tabular-nums">
+            <div className="mb-4 px-3 py-2 rounded-[4px] border border-[#d9b25a]/25 bg-[#0f182a] flex flex-wrap items-center justify-between gap-2 text-xs text-[#d8d2c3] tabular-nums">
               <span className="font-semibold text-[#e6c26e]">練習対局レポート</span>
               <span>
                 最善打 {practiceStats.optimalCount}/{practiceStats.totalDiscards} (

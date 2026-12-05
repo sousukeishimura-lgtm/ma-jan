@@ -8,6 +8,7 @@ import {
   getRemainingDraws,
   getRoundLabel,
   getSeatWind,
+  logicalRelSeatToTableSide,
 } from '../mahjong/rules';
 
 // ============================================================================
@@ -955,16 +956,16 @@ export function updateCenterHubCanvas(
   g.textBaseline = 'middle';
 
   g.fillStyle = '#fff5dc';
-  g.font = '800 42px "Kaisei Tokumin", "Hiragino Mincho ProN", "Yu Mincho", serif';
-  g.fillText(getRoundLabel(st), 256, 165);
+  g.font = '800 40px "Kaisei Tokumin", "Hiragino Mincho ProN", "Yu Mincho", serif';
+  g.fillText(getRoundLabel(st), 256, 152);
 
   g.fillStyle = '#f6cc68';
-  g.font = '800 30px "Barlow Condensed", "M PLUS 1p", "Hiragino Kaku Gothic ProN", sans-serif';
-  g.fillText(`残 ${getRemainingDraws(st)}`, 256, 205);
+  g.font = '800 28px "Barlow Condensed", "M PLUS 1p", "Hiragino Kaku Gothic ProN", sans-serif';
+  g.fillText(`残 ${getRemainingDraws(st)}`, 256, 189);
 
   g.fillStyle = '#c8d4e6';
-  g.font = '700 19px "M PLUS 1p", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif';
-  g.fillText(`${st.honba}本場 · 供託 ${st.riichiSticks}`, 256, 357);
+  g.font = '700 18px "M PLUS 1p", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif';
+  g.fillText(`${st.honba}本場 · 供託 ${st.riichiSticks}`, 256, 365);
 
   const pos = [
     { x: 256, y: 444, rot: 0 },
@@ -990,7 +991,7 @@ export function updateCenterHubCanvas(
 
   for (let s = 0; s < n; s++) {
     const p = st.players[s];
-    const vSeat = n === 3 && s === 2 ? 3 : s;
+    const vSeat = logicalRelSeatToTableSide(s, n);
     const wind = WIND_LABELS[getSeatWind(st, s)];
     const isTurn = s === st.turn;
     const isDealer = s === st.dealer;

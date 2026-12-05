@@ -85,6 +85,7 @@ export type SeatConnectionStatus =
   | 'cpu_takeover';
 
 export interface OnlineRoomConfig {
+  playerCount: 3 | 4;
   mode: GameMode;
   cpuLevel: 1 | 2 | 3;
   turnTimerSec: TurnTimerSec;
@@ -92,6 +93,7 @@ export interface OnlineRoomConfig {
 }
 
 export const DEFAULT_ONLINE_ROOM_CONFIG: OnlineRoomConfig = {
+  playerCount: 4,
   mode: 'hanchan',
   cpuLevel: 2,
   turnTimerSec: 20,
@@ -195,6 +197,7 @@ export type ClientActionPayload =
   | { promptSeq: number; actionType: 'riichi'; tileUid: number }
   | { promptSeq: number; actionType: 'tsumo' }
   | { promptSeq: number; actionType: 'kyushu' }
+  | { promptSeq: number; actionType: 'kita' }
   | { promptSeq: number; actionType: 'ankan'; tileId: number }
   | { promptSeq: number; actionType: 'kakan'; tileId: number }
   | { promptSeq: number; actionType: 'ron' }
@@ -309,6 +312,8 @@ export function validateRoomConfig(
   patch: Partial<OnlineRoomConfig> | undefined,
 ): OnlineRoomConfig {
   if (!patch) return { ...current };
+  const playerCount: 3 | 4 =
+    patch.playerCount === 3 || patch.playerCount === 4 ? patch.playerCount : current.playerCount;
   const mode: GameMode =
     patch.mode === 'tonpuu' || patch.mode === 'hanchan' ? patch.mode : current.mode;
   const cpuLevel: 1 | 2 | 3 =
@@ -321,5 +326,5 @@ export function validateRoomConfig(
       : current.turnTimerSec;
   const shuffleSeats =
     typeof patch.shuffleSeats === 'boolean' ? patch.shuffleSeats : current.shuffleSeats;
-  return { mode, cpuLevel, turnTimerSec, shuffleSeats };
+  return { playerCount, mode, cpuLevel, turnTimerSec, shuffleSeats };
 }

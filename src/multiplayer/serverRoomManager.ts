@@ -224,7 +224,8 @@ class OnlineRoom {
   ) {
     this.code = code;
     this.config = { ...initialConfig };
-    this.seats = [0, 1, 2, 3].map((absSeat) => ({
+    const seatCount = initialConfig.playerCount === 3 ? 3 : 4;
+    this.seats = Array.from({ length: seatCount }, (_, absSeat) => ({
       absSeat,
       kind: absSeat === 0 ? 'human' : 'cpu',
       name: absSeat === 0 ? hostName : DEFAULT_CPU_NAMES[absSeat],
@@ -315,8 +316,9 @@ class OnlineRoom {
 
   buildClientRoomState(viewerAbsSeat: number, publicUrl: string | null): ClientRoomState {
     const isHost = viewerAbsSeat === this.hostAbsSeat;
-    const seats: RoomSeatInfo[] = [0, 1, 2, 3].map((rel) => {
-      const abs = toAbsoluteSeat(rel, viewerAbsSeat);
+    const seatCount = this.seats.length;
+    const seats: RoomSeatInfo[] = Array.from({ length: seatCount }, (_, rel) => {
+      const abs = toAbsoluteSeat(rel, viewerAbsSeat, seatCount);
       const s = this.seats[abs];
       return {
         seat: rel,
@@ -355,10 +357,11 @@ class OnlineRoom {
 
   buildTimerInfoForSeat(viewerAbsSeat: number): TurnTimerInfo | null {
     const now = Date.now();
+    const seatCount = this.seats.length;
     if (this.activeSelfPrompt) {
       return {
         promptSeq: this.activeSelfPrompt.promptSeq,
-        waitingSeats: [toRelativeSeat(this.activeSelfPrompt.seat, viewerAbsSeat)],
+        waitingSeats: [toRelativeSeat(this.activeSelfPrompt.seat, viewerAbsSeat, seatCount)],
         remainingMs: Math.max(0, this.activeSelfPrompt.deadlineMs - now),
         durationMs: this.activeSelfPrompt.durationMs,
         kind: 'self',
@@ -367,7 +370,7 @@ class OnlineRoom {
     if (this.activeClaimPrompt) {
       const pending = this.activeClaimPrompt.resolver
         .getPendingSeats()
-        .map((s) => toRelativeSeat(s, viewerAbsSeat));
+        .map((s) => toRelativeSeat(s, viewerAbsSeat, seatCount));
       return {
         promptSeq: this.activeClaimPrompt.promptSeq,
         waitingSeats: pending,
@@ -391,8 +394,9 @@ class OnlineRoom {
   buildRoundEndSyncForSeat(viewerAbsSeat: number): RoundEndSyncState | null {
     if (!this.activeRoundEndWait) return null;
     const now = Date.now();
+    const seatCount = this.seats.length;
     const readySeats = Array.from(this.activeRoundEndWait.readySeats).map((s) =>
-      toRelativeSeat(s, viewerAbsSeat),
+      toRelativeSeat(s, viewerAbsSeat, seatCount),
     );
     return {
       readySeats,
@@ -464,7 +468,7 @@ class OnlineRoom {
       const r = this.activeClaimPrompt.resolve;
       this.activeClaimPrompt = null;
       const aborted = new Map<number, ClaimAction>();
-      for (let i = 0; i < 4; i++) aborted.set(i, { type: '__ABORT__' });
+      for (let i = 0; i < this.seats.length; i++) aborted.set(i, { type: '__ABORT__' });
       r(aborted);
     }
     if (this.activeRoundEndWait) {
@@ -809,12 +813,13 @@ export class OnlineRoomManager {
   private broadcastVisualEvent(room: OnlineRoom, event: VisualEvent): void {
     if (!room.serverState) return;
     room.stateVersion++;
+    const seatCount = room.seats.length;
     for (const s of room.seats) {
       if (s.kind === 'human' && s.ws && s.connection === 'connected') {
         safeSend(s.ws, {
           type: 'game:event',
           stateVersion: room.stateVersion,
-          event: projectVisualEventForSeat(event, s.absSeat),
+          event: projectVisualEventForSeat(event, s.absSeat, seatCount),
           state: projectGameStateForSeat(room.serverState, s.absSeat),
         });
       }
@@ -1105,7 +1110,7 @@ export class OnlineRoomManager {
       safeSend(ws, {
         type: 'room:error',
         code: 'ROOM_FULL',
-        message: 'このルームは満席（4人）です',
+        message: `このルームは満席（${room.seats.length}人）です`,
       });
       return;
     }
@@ -1423,7 +1428,76 @@ export class OnlineRoomManager {
       });
       return;
     }
-    room.config = validateRoomConfig(room.config, patch);
+    const nextConfig = validateRoomConfig(room.config, patch);
+    if (nextConfig.playerCount !== room.config.playerCount) {
+      if (nextConfig.playerCount === 3) {
+        if (room.getHumanCount() > 3) {
+          safeSend(ws, {
+            type: 'room:error',
+            code: 'INVALID_INPUT',
+            message: '現在4人参加中のため三人麻雀に変更できません',
+          });
+          return;
+        }
+        // Compact human seats into 0..2 and fill remainder with CPU seats
+        const hostSeatRef = room.seats[room.hostAbsSeat];
+        const humanSeats = room.seats.filter((s) => s.kind === 'human');
+        const oldIndexToNew = new Map<number, number>();
+        const nextSeats: InternalSeat[] = [];
+        for (let idx = 0; idx < 3; idx++) {
+          const existingHuman = humanSeats[idx];
+          if (existingHuman) {
+            oldIndexToNew.set(existingHuman.absSeat, idx);
+            existingHuman.absSeat = idx;
+            existingHuman.ready = existingHuman === hostSeatRef;
+            if (existingHuman.ws) {
+              this.socketBindings.set(existingHuman.ws, { roomCode: room.code, absSeat: idx });
+            }
+            nextSeats.push(existingHuman);
+          } else {
+            nextSeats.push({
+              absSeat: idx,
+              kind: 'cpu',
+              name: DEFAULT_CPU_NAMES[idx],
+              ready: false,
+              connection: 'cpu',
+              ws: null,
+              seatToken: null,
+              graceTimer: null,
+              prefs: { noCall: false, autoWin: false, autoTsumogiri: false },
+            });
+          }
+        }
+        room.seats = nextSeats;
+        room.hostAbsSeat = hostSeatRef.absSeat;
+        for (const req of room.pendingRecoveries.values()) {
+          const mapped = oldIndexToNew.get(req.targetAbsSeat);
+          if (mapped !== undefined) req.targetAbsSeat = mapped;
+        }
+      } else {
+        // Expand 3 -> 4: append 4th CPU seat and reset non-host guest ready flags
+        while (room.seats.length < 4) {
+          const idx = room.seats.length;
+          room.seats.push({
+            absSeat: idx,
+            kind: 'cpu',
+            name: DEFAULT_CPU_NAMES[idx],
+            ready: false,
+            connection: 'cpu',
+            ws: null,
+            seatToken: null,
+            graceTimer: null,
+            prefs: { noCall: false, autoWin: false, autoTsumogiri: false },
+          });
+        }
+        for (const s of room.seats) {
+          if (s.kind === 'human') {
+            s.ready = s.absSeat === room.hostAbsSeat;
+          }
+        }
+      }
+    }
+    room.config = nextConfig;
     room.touchHumanActivity();
     this.broadcastRoomState(room);
   }
@@ -1560,7 +1634,8 @@ export class OnlineRoomManager {
         seat.prefs.autoTsumogiri &&
         !legal.canTsumo &&
         !room.serverState?.isFromCall &&
-        !legal.canKyushu
+        !legal.canKyushu &&
+        !legal.canKita
       ) {
         const drawn = room.serverState?.players[seat.absSeat]?.drawnTile;
         const tile =
@@ -1601,12 +1676,12 @@ export class OnlineRoomManager {
     const names = room.seats.map((s) => s.name);
     const serverState: ServerGameState = createGameState({
       seed,
-      rules: { mode: room.config.mode },
+      rules: { playerCount: room.config.playerCount, mode: room.config.mode },
       names,
       allCpu: false,
       aiLevel: room.config.cpuLevel,
     });
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < room.seats.length; i++) {
       serverState.players[i].isHuman = room.seats[i].kind === 'human';
     }
     room.serverState = serverState;
@@ -1882,13 +1957,14 @@ export class OnlineRoomManager {
       };
 
       room.stateVersion++;
+      const seatCount = room.seats.length;
       for (const s of room.seats) {
         if (s.kind === 'human' && s.ws && s.connection === 'connected' && room.serverState) {
           safeSend(s.ws, {
             type: 'game:round_end',
             stateVersion: room.stateVersion,
             state: projectGameStateForSeat(room.serverState, s.absSeat),
-            result: projectRoundResultForSeat(result, s.absSeat)!,
+            result: projectRoundResultForSeat(result, s.absSeat, seatCount)!,
             roundEndSync: room.buildRoundEndSyncForSeat(s.absSeat)!,
           });
         }
@@ -2109,6 +2185,8 @@ export class OnlineRoomManager {
         return legal.canTsumo ? { type: 'tsumo' } : null;
       case 'kyushu':
         return legal.canKyushu ? { type: 'kyushu' } : null;
+      case 'kita':
+        return legal.canKita ? { type: 'kita' } : null;
       case 'discard': {
         const tile = legal.discards.find((t) => t.uid === payload.tileUid);
         return tile ? { type: 'discard', tile } : null;

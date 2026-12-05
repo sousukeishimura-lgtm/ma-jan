@@ -21,17 +21,19 @@ import type {
 } from './protocol.ts';
 
 // ============================================================================
-// 1. Coordinate Transform Helpers (Absolute 0..3 <-> Viewer-Relative 0..3)
+// 1. Coordinate Transform Helpers (Absolute 0..N-1 <-> Viewer-Relative 0..N-1)
 // ============================================================================
 
-export function toRelativeSeat(absSeat: number, viewerSeat: number): number {
+export function toRelativeSeat(absSeat: number, viewerSeat: number, seatCount = 4): number {
   if (absSeat < 0) return absSeat;
-  return (((absSeat - viewerSeat) % 4) + 4) % 4;
+  const n = seatCount === 3 ? 3 : 4;
+  return (((absSeat - viewerSeat) % n) + n) % n;
 }
 
-export function toAbsoluteSeat(relSeat: number, viewerSeat: number): number {
+export function toAbsoluteSeat(relSeat: number, viewerSeat: number, seatCount = 4): number {
   if (relSeat < 0) return relSeat;
-  return (((relSeat + viewerSeat) % 4) + 4) % 4;
+  const n = seatCount === 3 ? 3 : 4;
+  return (((relSeat + viewerSeat) % n) + n) % n;
 }
 
 function makeHiddenHandUid(relSeat: number, slotIndex: number): number {
@@ -50,31 +52,32 @@ function cloneTile(t: Tile): Tile {
   return { uid: t.uid, id: t.id, isRed: t.isRed };
 }
 
-function rotateMeld(meld: Meld, viewerSeat: number): Meld {
+function rotateMeld(meld: Meld, viewerSeat: number, seatCount: number): Meld {
   return {
     type: meld.type,
     tiles: meld.tiles.map(cloneTile),
     calledTile: meld.calledTile ? cloneTile(meld.calledTile) : null,
-    from: meld.from < 0 ? meld.from : toRelativeSeat(meld.from, viewerSeat),
+    from: meld.from < 0 ? meld.from : toRelativeSeat(meld.from, viewerSeat, seatCount),
   };
 }
 
-function rotateDiscard(d: DiscardRecord, viewerSeat: number): DiscardRecord {
+function rotateDiscard(d: DiscardRecord, viewerSeat: number, seatCount: number): DiscardRecord {
   return {
     tile: cloneTile(d.tile),
     isTsumogiri: d.isTsumogiri,
     isRiichiDeclare: d.isRiichiDeclare,
-    calledBy: d.calledBy === null ? null : toRelativeSeat(d.calledBy, viewerSeat),
+    calledBy: d.calledBy === null ? null : toRelativeSeat(d.calledBy, viewerSeat, seatCount),
   };
 }
 
 function rotateLastDiscard(
   lastDiscard: LastDiscardInfo | null,
   viewerSeat: number,
+  seatCount: number,
 ): LastDiscardInfo | null {
   if (!lastDiscard) return null;
   return {
-    seat: toRelativeSeat(lastDiscard.seat, viewerSeat),
+    seat: toRelativeSeat(lastDiscard.seat, viewerSeat, seatCount),
     tile: cloneTile(lastDiscard.tile),
     index: lastDiscard.index,
     isRiichiDeclare: lastDiscard.isRiichiDeclare,
@@ -89,18 +92,20 @@ function rotateLastDiscard(
 function rotateDiscardSequence(
   seq: DiscardSequenceEntry[],
   viewerSeat: number,
+  seatCount: number,
 ): DiscardSequenceEntry[] {
   return seq.map((entry) => ({
-    seat: toRelativeSeat(entry.seat, viewerSeat),
+    seat: toRelativeSeat(entry.seat, viewerSeat, seatCount),
     tileId: entry.tileId,
     roundDiscardIdx: entry.roundDiscardIdx,
   }));
 }
 
-function rotateArrayBySeat<T>(arr: T[], viewerSeat: number): T[] {
-  const out: T[] = new Array(4);
-  for (let rel = 0; rel < 4; rel++) {
-    const abs = toAbsoluteSeat(rel, viewerSeat);
+function rotateArrayBySeat<T>(arr: T[], viewerSeat: number, seatCount: number): T[] {
+  const n = seatCount === 3 ? 3 : 4;
+  const out: T[] = new Array(n);
+  for (let rel = 0; rel < n; rel++) {
+    const abs = toAbsoluteSeat(rel, viewerSeat, n);
     out[rel] = arr[abs];
   }
   return out;
@@ -109,14 +114,16 @@ function rotateArrayBySeat<T>(arr: T[], viewerSeat: number): T[] {
 export function projectRoundResultForSeat(
   result: RoundResult | null,
   viewerSeat: number,
+  seatCount?: number,
 ): RoundResult | null {
   if (!result) return null;
+  const n = seatCount ?? (result.deltas.length === 3 ? 3 : 4);
   if (result.type === 'win') {
     const winners: RoundWinner[] = result.winners.map((w) => ({
-      seat: toRelativeSeat(w.seat, viewerSeat),
+      seat: toRelativeSeat(w.seat, viewerSeat, n),
       name: w.name,
       hand: w.hand.map(cloneTile),
-      melds: w.melds.map((m) => rotateMeld(m, viewerSeat)),
+      melds: w.melds.map((m) => rotateMeld(m, viewerSeat, n)),
       kitaTiles: w.kitaTiles ? w.kitaTiles.map(cloneTile) : undefined,
       winTile: w.winTile ? cloneTile(w.winTile) : null,
       score: {
@@ -132,14 +139,14 @@ export function projectRoundResultForSeat(
       },
       paoLiability: w.paoLiability
         ? {
-            seat: toRelativeSeat(w.paoLiability.seat, viewerSeat),
+            seat: toRelativeSeat(w.paoLiability.seat, viewerSeat, n),
             yakuNames: w.paoLiability.yakuNames.slice(),
             isFullLiability: w.paoLiability.isFullLiability,
           }
         : undefined,
       paoLiabilities: w.paoLiabilities
         ? w.paoLiabilities.map((pl) => ({
-            seat: toRelativeSeat(pl.seat, viewerSeat),
+            seat: toRelativeSeat(pl.seat, viewerSeat, n),
             yakuNames: pl.yakuNames.slice(),
             isFullLiability: pl.isFullLiability,
           }))
@@ -149,28 +156,28 @@ export function projectRoundResultForSeat(
       type: 'win',
       winType: result.winType,
       winners,
-      loserSeat: result.loserSeat < 0 ? -1 : toRelativeSeat(result.loserSeat, viewerSeat),
-      deltas: rotateArrayBySeat(result.deltas, viewerSeat),
+      loserSeat: result.loserSeat < 0 ? -1 : toRelativeSeat(result.loserSeat, viewerSeat, n),
+      deltas: rotateArrayBySeat(result.deltas, viewerSeat, n),
       dealerKept: result.dealerKept,
     };
   }
 
   const waitsBySeat: Record<number, number[]> = {};
-  for (let abs = 0; abs < 4; abs++) {
-    const rel = toRelativeSeat(abs, viewerSeat);
+  for (let abs = 0; abs < n; abs++) {
+    const rel = toRelativeSeat(abs, viewerSeat, n);
     waitsBySeat[rel] = (result.waitsBySeat[abs] || []).slice();
   }
   return {
     type: 'draw',
     reason: result.reason,
-    tenpaiSeats: result.tenpaiSeats.map((s) => toRelativeSeat(s, viewerSeat)),
-    notenSeats: result.notenSeats.map((s) => toRelativeSeat(s, viewerSeat)),
+    tenpaiSeats: result.tenpaiSeats.map((s) => toRelativeSeat(s, viewerSeat, n)),
+    notenSeats: result.notenSeats.map((s) => toRelativeSeat(s, viewerSeat, n)),
     waitsBySeat,
-    deltas: rotateArrayBySeat(result.deltas, viewerSeat),
+    deltas: rotateArrayBySeat(result.deltas, viewerSeat, n),
     dealerKept: result.dealerKept,
     isAbortive: result.isAbortive,
     nagashiSeats: result.nagashiSeats
-      ? result.nagashiSeats.map((s) => toRelativeSeat(s, viewerSeat))
+      ? result.nagashiSeats.map((s) => toRelativeSeat(s, viewerSeat, n))
       : undefined,
   };
 }
@@ -199,10 +206,11 @@ export function projectGameStateForSeat(
   serverState: ServerGameState,
   viewerSeat: number,
 ): ClientGameState {
-  const players: Player[] = new Array(4);
+  const seatCount = serverState.players.length === 3 ? 3 : 4;
+  const players: Player[] = new Array(seatCount);
 
-  for (let rel = 0; rel < 4; rel++) {
-    const abs = toAbsoluteSeat(rel, viewerSeat);
+  for (let rel = 0; rel < seatCount; rel++) {
+    const abs = toAbsoluteSeat(rel, viewerSeat, seatCount);
     const p = serverState.players[abs];
     const revealHand = rel === 0 || shouldRevealOpponentHand(serverState, abs);
 
@@ -224,9 +232,9 @@ export function projectGameStateForSeat(
       score: p.score,
       hand,
       drawnTile,
-      melds: p.melds.map((m) => rotateMeld(m, viewerSeat)),
+      melds: p.melds.map((m) => rotateMeld(m, viewerSeat, seatCount)),
       kitaTiles: (p.kitaTiles || []).map(cloneTile),
-      discards: p.discards.map((d) => rotateDiscard(d, viewerSeat)),
+      discards: p.discards.map((d) => rotateDiscard(d, viewerSeat, seatCount)),
       isRiichi: p.isRiichi,
       ippatsu: p.ippatsu,
       isDoubleRiichi: p.isDoubleRiichi,
@@ -238,9 +246,9 @@ export function projectGameStateForSeat(
       riichiDoublePending: p.riichiDoublePending,
       pao: {
         daisangen:
-          p.pao?.daisangen != null ? toRelativeSeat(p.pao.daisangen, viewerSeat) : null,
+          p.pao?.daisangen != null ? toRelativeSeat(p.pao.daisangen, viewerSeat, seatCount) : null,
         daisuushi:
-          p.pao?.daisuushi != null ? toRelativeSeat(p.pao.daisuushi, viewerSeat) : null,
+          p.pao?.daisuushi != null ? toRelativeSeat(p.pao.daisuushi, viewerSeat, seatCount) : null,
       },
     };
   }
@@ -271,12 +279,12 @@ export function projectGameStateForSeat(
     seed: 0, // Never leak server RNG seed to clients
     rules: {
       ...serverState.rules,
-      uma: [...serverState.rules.uma] as [number, number, number, number],
+      uma: [...serverState.rules.uma],
     },
-    initialDealer: toRelativeSeat(serverState.initialDealer, viewerSeat),
+    initialDealer: toRelativeSeat(serverState.initialDealer, viewerSeat, seatCount),
     roundWind: serverState.roundWind,
     roundNumber: serverState.roundNumber,
-    dealer: toRelativeSeat(serverState.dealer, viewerSeat),
+    dealer: toRelativeSeat(serverState.dealer, viewerSeat, seatCount),
     honba: serverState.honba,
     riichiSticks: serverState.riichiSticks,
     players,
@@ -287,32 +295,32 @@ export function projectGameStateForSeat(
     kanCount: serverState.kanCount,
     revealedDoraCount: revealed,
     pendingKanDora: serverState.pendingKanDora ?? 0,
-    kanOwners: (serverState.kanOwners ?? []).map((s) => toRelativeSeat(s, viewerSeat)),
+    kanOwners: (serverState.kanOwners ?? []).map((s) => toRelativeSeat(s, viewerSeat, seatCount)),
     lastKanWasAnkan: !!serverState.lastKanWasAnkan,
     pendingSuukaikan: !!serverState.pendingSuukaikan,
     pendingKan: serverState.pendingKan
       ? {
           type: serverState.pendingKan.type,
-          seat: toRelativeSeat(serverState.pendingKan.seat, viewerSeat),
+          seat: toRelativeSeat(serverState.pendingKan.seat, viewerSeat, seatCount),
           tileId: serverState.pendingKan.tileId,
           tile: cloneTile(serverState.pendingKan.tile),
         }
       : null,
     forbiddenDiscardIds:
-      toRelativeSeat(serverState.turn, viewerSeat) === 0
+      toRelativeSeat(serverState.turn, viewerSeat, seatCount) === 0
         ? (serverState.forbiddenDiscardIds ?? []).slice()
         : [],
-    turn: toRelativeSeat(serverState.turn, viewerSeat),
+    turn: toRelativeSeat(serverState.turn, viewerSeat, seatCount),
     phase: serverState.phase,
     isFromCall: serverState.isFromCall,
     isRinshan: serverState.isRinshan,
     canSelfKan: serverState.canSelfKan,
     anyCallOccurred: serverState.anyCallOccurred,
-    lastDiscard: rotateLastDiscard(serverState.lastDiscard, viewerSeat),
-    discardSequence: rotateDiscardSequence(serverState.discardSequence, viewerSeat),
+    lastDiscard: rotateLastDiscard(serverState.lastDiscard, viewerSeat, seatCount),
+    discardSequence: rotateDiscardSequence(serverState.discardSequence, viewerSeat, seatCount),
     roundOver: serverState.roundOver,
     gameOver: serverState.gameOver,
-    lastRoundResult: projectRoundResultForSeat(serverState.lastRoundResult, viewerSeat),
+    lastRoundResult: projectRoundResultForSeat(serverState.lastRoundResult, viewerSeat, seatCount),
     roundCount: serverState.roundCount,
     aiLevel: serverState.aiLevel,
   };
@@ -328,10 +336,11 @@ export function hydrateClientGameState(clientState: ClientGameState): GameState 
 export function projectVisualEventForSeat(
   event: VisualEvent,
   viewerSeat: number,
+  seatCount = 4,
 ): VisualEvent {
   switch (event.type) {
     case 'draw': {
-      const rel = toRelativeSeat(event.seat, viewerSeat);
+      const rel = toRelativeSeat(event.seat, viewerSeat, seatCount);
       return {
         type: 'draw',
         seat: rel,
@@ -345,7 +354,7 @@ export function projectVisualEventForSeat(
     case 'discard':
       return {
         type: 'discard',
-        seat: toRelativeSeat(event.seat, viewerSeat),
+        seat: toRelativeSeat(event.seat, viewerSeat, seatCount),
         tile: cloneTile(event.tile),
         discardIndex: event.discardIndex,
         isRiichiDeclare: event.isRiichiDeclare,
@@ -354,28 +363,28 @@ export function projectVisualEventForSeat(
     case 'riichi_declare':
       return {
         type: 'riichi_declare',
-        seat: toRelativeSeat(event.seat, viewerSeat),
+        seat: toRelativeSeat(event.seat, viewerSeat, seatCount),
         isDoubleRiichi: event.isDoubleRiichi,
       };
     case 'riichi':
       return {
         type: 'riichi',
-        seat: toRelativeSeat(event.seat, viewerSeat),
+        seat: toRelativeSeat(event.seat, viewerSeat, seatCount),
         isDoubleRiichi: event.isDoubleRiichi,
       };
     case 'call_banner':
       return {
         type: 'call_banner',
         label: event.label,
-        seat: toRelativeSeat(event.seat, viewerSeat),
+        seat: toRelativeSeat(event.seat, viewerSeat, seatCount),
         seats: event.seats
-          ? event.seats.map((s) => toRelativeSeat(s, viewerSeat))
+          ? event.seats.map((s) => toRelativeSeat(s, viewerSeat, seatCount))
           : undefined,
       };
     case 'round_end':
       return {
         type: 'round_end',
-        result: projectRoundResultForSeat(event.result, viewerSeat),
+        result: projectRoundResultForSeat(event.result, viewerSeat, seatCount),
       };
   }
 }

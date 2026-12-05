@@ -23,7 +23,12 @@ import type {
   SelfAction,
   WaitPopupInfo,
 } from '../mahjong/advisor';
-import type { HumanPromptPayload, LocalStats } from '../mahjong/runtime';
+import type {
+  FourPlayerRulePreset,
+  HumanPromptPayload,
+  LocalStats,
+  LocalStats3p,
+} from '../mahjong/runtime';
 import type { CutInEvent } from '../mahjong/vfx';
 import type { CameraPreset } from '../renderer3d/MahjongScene3D';
 import type { ClientRoomState, TurnTimerInfo } from '../multiplayer/protocol';
@@ -262,10 +267,13 @@ export const TileSvg: React.FC<TileSvgProps> = ({
 interface TitleOverlayProps {
   mode: GameMode;
   playerCount: 3 | 4;
+  rulePreset: FourPlayerRulePreset;
   aiLevel: number;
   stats?: LocalStats;
+  stats3p?: LocalStats3p;
   onChangeMode: (m: GameMode) => void;
   onChangePlayerCount: (n: 3 | 4) => void;
+  onChangeRulePreset: (r: FourPlayerRulePreset) => void;
   onChangeAiLevel: (lv: number) => void;
   onStart: () => void;
   onOpenOnline?: () => void;
@@ -285,10 +293,13 @@ const AI_LEVEL_OPTIONS: Array<{ value: number; label: string }> = [
 export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   mode,
   playerCount,
+  rulePreset,
   aiLevel,
   stats,
+  stats3p,
   onChangeMode,
   onChangePlayerCount,
+  onChangeRulePreset,
   onChangeAiLevel,
   onStart,
   onOpenOnline,
@@ -298,14 +309,13 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onOpenDriveSync,
   driveConnected = false,
 }) => {
+  const activeStats: { games: number; ranks: number[]; bestScore: number } | undefined =
+    playerCount === 3 ? stats3p : stats;
   const avgRank =
-    stats && stats.games > 0
+    activeStats && activeStats.games > 0
       ? (
-          (stats.ranks[0] * 1 +
-            stats.ranks[1] * 2 +
-            stats.ranks[2] * 3 +
-            stats.ranks[3] * 4) /
-          stats.games
+          activeStats.ranks.reduce((acc, cnt, idx) => acc + cnt * (idx + 1), 0) /
+          activeStats.games
         ).toFixed(2)
       : '—';
 
@@ -320,7 +330,9 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             <span className="font-wa-title text-xs sm:text-[13px] font-bold tracking-[0.22em] text-[#fae3a0]">
               {playerCount === 3
                 ? '三人麻雀公式準拠 · 北抜きドラ立体卓'
-                : 'Mリーグ公式準拠 · 立体卓上麻雀'}
+                : rulePreset === 'standard_dan'
+                  ? '雀魂・一般段位戦準拠 · 立体卓上麻雀'
+                  : 'Mリーグ公式準拠 · 立体卓上麻雀'}
             </span>
           </div>
 
@@ -358,32 +370,34 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 <WindMedal wind="東" isDealer size="sm" />
                 <div className="text-left">
                   <div className="text-[10px] font-bold tracking-[0.18em] text-[#e4b853]">
-                    雀士戦績
+                    {playerCount === 3 ? '三麻戦績' : '四麻戦績'}
                   </div>
                   <div className="font-wa-title text-xs font-bold text-[#f7efdc]">
-                    {stats && stats.games > 0 ? 'ローカル戦績記録中' : '初陣待機中'}
+                    {activeStats && activeStats.games > 0 ? 'ローカル戦績記録中' : '初陣待機中'}
                   </div>
                 </div>
               </div>
               <div className="flex items-center gap-3 text-right">
                 <div>
                   <div className="text-[10px] text-[#b7c2d6]">対局</div>
-                  <div className="font-score text-lg font-extrabold leading-none text-[#fae094]">
-                    {stats?.games ?? 0}
+                  <div className="font-score tabular-nums text-lg font-extrabold leading-none text-[#fae094]">
+                    {activeStats?.games ?? 0}
                   </div>
                 </div>
                 <div className="w-px h-6 bg-[#c99e49]/35" aria-hidden="true" />
                 <div>
                   <div className="text-[10px] text-[#b7c2d6]">平均順位</div>
-                  <div className="font-score text-lg font-extrabold leading-none text-[#f7efdc]">
+                  <div className="font-score tabular-nums text-lg font-extrabold leading-none text-[#f7efdc]">
                     {avgRank}
                   </div>
                 </div>
                 <div className="w-px h-6 bg-[#c99e49]/35" aria-hidden="true" />
                 <div>
                   <div className="text-[10px] text-[#b7c2d6]">最高点</div>
-                  <div className="font-score text-lg font-extrabold leading-none text-[#fae094]">
-                    {stats && stats.bestScore > 0 ? stats.bestScore.toLocaleString() : '—'}
+                  <div className="font-score tabular-nums text-lg font-extrabold leading-none text-[#fae094]">
+                    {activeStats && activeStats.games > 0
+                      ? activeStats.bestScore.toLocaleString()
+                      : '—'}
                   </div>
                 </div>
               </div>
@@ -405,7 +419,13 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               <div className="relative z-10 flex items-center justify-between gap-3">
                 <div>
                   <div className="text-[11px] font-bold tracking-[0.22em] text-[#ffe5a3]">
-                    {playerCount === 3 ? '三人打ち' : '四人打ち'} · {mode === 'hanchan' ? '半荘戦' : '東風戦'} · CPU {AI_LEVEL_OPTIONS.find((o) => o.value === aiLevel)?.label ?? '押し引き'}
+                    {playerCount === 3
+                      ? '三人打ち'
+                      : rulePreset === 'standard_dan'
+                        ? '四人打ち（段位戦）'
+                        : '四人打ち（Mリーグ）'}{' '}
+                    · {mode === 'hanchan' ? '半荘戦' : '東風戦'} · CPU{' '}
+                    {AI_LEVEL_OPTIONS.find((o) => o.value === aiLevel)?.label ?? '押し引き'}
                   </div>
                   <div className="mt-0.5 font-brush text-3xl sm:text-[2.15rem] leading-tight tracking-[0.14em] text-[#fff8e6] mjs-stroke-dark">
                     対局を始める
@@ -427,7 +447,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 <div className="relative z-10 flex items-center justify-between gap-3">
                   <div>
                     <div className="text-[11px] font-bold tracking-[0.18em] text-[#b9d4ff]">
-                      合言葉・招待URL · 2〜4人対戦
+                      合言葉・招待URL · 四麻 / 三麻対応
                     </div>
                     <div className="mt-0.5 font-wa-title text-xl sm:text-2xl font-extrabold tracking-[0.12em] text-[#fff4d4] mjs-stroke-dark-sm">
                       フレンド対戦
@@ -475,6 +495,44 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     })}
                   </div>
                 </div>
+
+                {playerCount === 4 && (
+                  <>
+                    <div className="h-px bg-[#c99e49]/25" />
+
+                    <div className="flex items-center justify-between gap-2" role="group" aria-label="ルール形式">
+                      <span className="font-wa-title text-xs font-bold tracking-[0.14em] text-[#e4b853] shrink-0">
+                        ルール
+                      </span>
+                      <div className="grid grid-cols-2 gap-1.5 flex-1 max-w-[230px]">
+                        {(
+                          [
+                            { value: 'mleague', label: 'Mリーグ', testId: 'btn-rule-mleague' },
+                            { value: 'standard_dan', label: '段位戦', testId: 'btn-rule-dan' },
+                          ] as Array<{ value: FourPlayerRulePreset; label: string; testId: string }>
+                        ).map((opt) => {
+                          const active = rulePreset === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              data-testid={opt.testId}
+                              aria-pressed={active}
+                              onClick={() => onChangeRulePreset(opt.value)}
+                              className={`py-1.5 px-2.5 rounded-[3px] text-xs font-bold tracking-wider cursor-pointer transition-colors border ${
+                                active
+                                  ? 'bg-gradient-to-b from-[#f6d984] to-[#c99532] text-[#1a1207] border-[#fff0be] shadow-[0_2px_0_#593d0e]'
+                                  : 'bg-[#1a2740] text-[#d5deee] border-[#c99e49]/35 hover:border-[#e4b853]'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                )}
 
                 <div className="h-px bg-[#c99e49]/25" />
 
@@ -565,7 +623,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                     役とルール
                   </div>
                   <div className="text-[10px] font-bold text-[#6e5a3e]">
-                    {playerCount === 3 ? '三麻・北抜き仕様' : 'Mリーグ仕様'}
+                    {playerCount === 3
+                      ? '三麻・北抜き仕様'
+                      : rulePreset === 'standard_dan'
+                        ? '段位戦・W役満対応'
+                        : 'Mリーグ仕様'}
                   </div>
                 </div>
                 <BookOpen className="w-4 h-4 text-[#9e6e1f] shrink-0" />
@@ -762,13 +824,13 @@ const SeatBadge: React.FC<SeatBadgeProps> = ({
         onToggleScoreMode?.();
       }}
       title="クリックで持ち点／自分との点差表示を切り替え"
-      className={`pointer-events-auto relative text-left mjs-plate-chamfer-sm px-2.5 py-1.5 transition-all duration-150 cursor-pointer min-w-[116px] sm:min-w-[130px] border-2 ${
+      className={`pointer-events-auto relative text-left mjs-plate-chamfer-sm px-1.5 sm:px-2.5 py-1 sm:py-1.5 transition-all duration-150 cursor-pointer min-w-0 sm:min-w-[130px] border-2 ${
         isTurn
           ? 'border-[#ffe28a] bg-gradient-to-b from-[#283c63] to-[#142038] shadow-[0_0_22px_rgba(246,210,114,0.38),0_6px_16px_rgba(3,6,14,0.72)]'
           : isSelf
             ? 'border-[#cfa34b] bg-gradient-to-b from-[#1b2a46] to-[#101a2c] shadow-[0_6px_14px_rgba(3,6,14,0.62)] hover:border-[#f0c766]'
             : 'border-[#7c6537] bg-gradient-to-b from-[#152035] to-[#0d1423] shadow-[0_5px_12px_rgba(3,6,14,0.58)] hover:border-[#c99e49]'
-      } flex items-center gap-2`}
+      } flex items-center gap-1.5 sm:gap-2`}
     >
       {/* Active Turn Top Brass Highlight Bar */}
       {isTurn && (
@@ -783,7 +845,7 @@ const SeatBadge: React.FC<SeatBadgeProps> = ({
       <div className="min-w-0 flex-1 flex flex-col gap-0.5">
         <div className="flex items-center justify-between gap-1 leading-none">
           <span
-            className={`text-[11px] font-bold whitespace-nowrap truncate ${
+            className={`text-[10px] sm:text-[11px] font-bold whitespace-nowrap truncate ${
               isSelf ? 'text-[#fce6a6]' : 'text-[#e5ebf5]'
             }`}
           >
@@ -805,7 +867,7 @@ const SeatBadge: React.FC<SeatBadgeProps> = ({
                 </span>
               )}
               {isTurn && (
-                <span className="px-1 py-[1px] rounded-[2px] bg-[#e4b853]/22 border border-[#fae094]/60 text-[9px] font-extrabold tracking-wider text-[#fff2bc] whitespace-nowrap">
+                <span className="hidden sm:inline-block px-1 py-[1px] rounded-[2px] bg-[#e4b853]/22 border border-[#fae094]/60 text-[9px] font-extrabold tracking-wider text-[#fff2bc] whitespace-nowrap">
                   手番
                 </span>
               )}
@@ -813,13 +875,13 @@ const SeatBadge: React.FC<SeatBadgeProps> = ({
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-1.5 leading-none">
+        <div className="flex items-center justify-between gap-1 sm:gap-1.5 leading-none">
           {scoreDisplayMode === 'diff' && !isSelf ? (
-            <span className={`font-score font-extrabold text-[17px] leading-none ${diffInfo.colorClass}`}>
+            <span className={`font-score font-extrabold text-[14px] sm:text-[17px] leading-none ${diffInfo.colorClass}`}>
               {diffInfo.text}
             </span>
           ) : (
-            <span className="font-score font-extrabold text-[17px] leading-none text-[#fff8e6]">
+            <span className="font-score font-extrabold text-[14px] sm:text-[17px] leading-none text-[#fff8e6]">
               {p.score.toLocaleString()}
             </span>
           )}
@@ -1417,9 +1479,20 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
             className="order-1 pointer-events-auto relative mjs-panel-lacquer mjs-plate-chamfer-sm px-3 py-2 flex flex-col gap-1.5 overflow-hidden"
           >
             <WashiPatternOverlay tone="lacquer" />
-            <div className="relative z-10 flex items-center gap-2.5">
+            <div className="relative z-10 flex items-center gap-2">
               <span className="font-wa-title text-base sm:text-lg font-extrabold text-[#fff4d6] tracking-wider leading-none">
                 {getRoundLabel(state)}
+              </span>
+
+              <span
+                data-testid="active-rule-badge"
+                className="px-1.5 py-[2px] rounded-[2px] bg-[#1e2d48] border border-[#d4aa52]/55 text-[9px] font-extrabold tracking-wider text-[#f4d88a] leading-none whitespace-nowrap"
+              >
+                {state.players.length === 3
+                  ? '三麻'
+                  : state.rules.tobi
+                    ? '段位戦'
+                    : 'Mリーグ'}
               </span>
 
               <div className="flex items-center gap-1 px-1.5 py-0.5 rounded-[2px] bg-[#0b111d] border border-[#c99e49]/55">
@@ -1517,7 +1590,9 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
           {/* 3 or 4 Chamfered Player Score Plates */}
           <div
             data-testid="player-score-strip"
-            className="order-3 xl:order-2 w-full xl:w-auto grid grid-cols-2 sm:flex sm:flex-nowrap items-stretch justify-center gap-1.5"
+            className={`order-3 xl:order-2 w-full xl:w-auto grid ${
+              state.players.length === 3 ? 'grid-cols-3' : 'grid-cols-2'
+            } sm:flex sm:flex-nowrap items-stretch justify-center gap-1 sm:gap-1.5`}
           >
             {state.players.map((pl) => {
               const seat = pl.seat;
@@ -1767,14 +1842,14 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
       {/* Theatrical Calligraphic Cut-In Banner */}
       {cutInEvent && <TheatricalCutIn event={cutInEvent} />}
 
-      {/* Bottom-Left: Wooden-Tag Auto Toggles + Tenpai Seal Button (Anchored above 3D hand) */}
+      {/* Bottom-Left: Compact 2x2 Lacquer Auto Toggles + Tenpai Seal Button (Anchored clear of 3D hand & dead wall) */}
       <div
         style={{ bottom: `${handSafeBottomPx}px` }}
-        className="fixed left-2.5 sm:left-4 z-20 pointer-events-none flex items-end gap-2"
+        className="fixed left-2 sm:left-3 right-2 sm:right-auto z-20 pointer-events-none flex items-end justify-center sm:justify-start gap-2"
       >
         <div
           data-testid="auto-toggles"
-          className="pointer-events-auto flex flex-col sm:flex-row sm:flex-wrap gap-1 p-1.5 rounded-[4px] border-2 border-[#9e7c3d] bg-[#121b2d] shadow-[0_8px_22px_rgba(3,6,14,0.72)]"
+          className="pointer-events-auto flex flex-row flex-wrap sm:grid sm:grid-cols-2 justify-center sm:justify-start gap-1 p-1 sm:p-1.5 rounded-[4px] border-2 border-[#9e7c3d] bg-[#101829] shadow-[0_8px_22px_rgba(3,6,14,0.72)]"
         >
           {[
             { label: 'アシスト', checked: assistEnabled, onChange: onToggleAssist },
@@ -1795,7 +1870,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
                 e.currentTarget.blur();
                 item.onChange(!item.checked);
               }}
-              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-[3px] text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors select-none border ${
+              className={`inline-flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-[3px] text-[10px] sm:text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors select-none border ${
                 item.checked
                   ? 'bg-gradient-to-b from-[#6e4a27] to-[#4b3119] text-[#fff2c6] border-[#f4cf72]'
                   : 'bg-[#1a263e] text-[#c4cfe2] border-[#64748b]/40 hover:border-[#c99e49]'
@@ -1803,7 +1878,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
             >
               <span
                 aria-hidden="true"
-                className={`w-3.5 h-3.5 rounded-[2px] flex items-center justify-center border text-[9px] font-extrabold leading-none ${
+                className={`w-3 h-3 sm:w-3.5 sm:h-3.5 rounded-[2px] flex items-center justify-center border text-[8px] sm:text-[9px] font-extrabold leading-none ${
                   item.checked
                     ? 'bg-[#c2282d] border-[#fae094] text-[#fff8e6]'
                     : 'bg-[#0c1220] border-[#8c7852]/70 text-transparent'
@@ -1827,25 +1902,25 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               e.currentTarget.blur();
               setTenpaiPinned((p) => !p);
             }}
-            className={`pointer-events-auto h-[38px] px-3.5 mjs-plate-chamfer-sm mjs-btn-bevel border-2 flex items-center gap-2 leading-tight cursor-pointer ${
+            className={`pointer-events-auto h-[34px] sm:h-[38px] px-2.5 sm:px-3.5 mjs-plate-chamfer-sm mjs-btn-bevel border-2 flex items-center gap-1.5 sm:gap-2 leading-tight cursor-pointer shrink-0 ${
               tenpaiPinned || tenpaiHovered
                 ? 'border-[#fff0be] bg-gradient-to-b from-[#c82d30] to-[#871419] text-[#fff8e6]'
                 : 'border-[#f4cf72] bg-gradient-to-b from-[#9e1d22] to-[#681014] text-[#fff4d6]'
             }`}
             title="ホバーまたはクリックで聴牌の待ち牌一覧を表示"
           >
-            <span className="font-wa-title text-sm font-extrabold tracking-widest">聴牌</span>
-            <span className="font-score text-sm font-extrabold text-[#fae094]">
+            <span className="font-wa-title text-xs sm:text-sm font-extrabold tracking-widest">聴牌</span>
+            <span className="font-score text-xs sm:text-sm font-extrabold text-[#fae094]">
               残{currentTenpaiPopup.totalRemaining}枚
             </span>
           </button>
         )}
       </div>
 
-      {/* Center Above Human Hand: Opaque Washi Wait Popup & Assist Readout */}
+      {/* Center Above Human Hand: Opaque Washi Wait Popup & Assist Readout (elevated above auto-toggles on mobile) */}
       <div
         style={{ bottom: `${handSafeBottomPx + 8}px` }}
-        className="fixed left-1/2 -translate-x-1/2 z-20 pointer-events-none flex flex-col items-center gap-1.5 w-max max-w-[92vw]"
+        className="fixed left-1/2 -translate-x-1/2 z-20 pointer-events-none flex flex-col items-center gap-1.5 w-max max-w-[92vw] mb-10 md:mb-0"
       >
         {activeWaitPopup ? (
           <WaitPopupCard info={activeWaitPopup} riichiSelectMode={riichiSelectMode} />
@@ -1913,7 +1988,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
         <div
           data-testid="circular-actions"
           style={{ bottom: `${handSafeBottomPx}px` }}
-          className="fixed right-2.5 sm:right-6 z-20 pointer-events-none flex flex-col items-end gap-2.5 max-w-[94vw]"
+          className="fixed right-2.5 sm:right-6 z-20 pointer-events-none flex flex-col items-end gap-2.5 max-w-[94vw] mb-[84px] md:mb-0"
         >
           {isMyTimerActive && onlineTimer && (
             <div

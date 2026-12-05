@@ -1,5 +1,5 @@
 import type { GameMode } from '../mahjong/rules.ts';
-import type { LocalStats, MatchTempo, UserPrefs } from '../mahjong/runtime.ts';
+import type { LocalStats, LocalStats3p, MatchTempo, UserPrefs } from '../mahjong/runtime.ts';
 
 // ============================================================================
 // Constants & Types
@@ -27,9 +27,11 @@ export interface CloudSyncPayload {
   updatedAt: string;
   deviceLabel: string;
   stats: LocalStats;
+  stats3p?: LocalStats3p;
   prefs: UserPrefs & {
     mode: GameMode;
     aiLevel: number;
+    playerCount?: 3 | 4;
   };
 }
 
@@ -76,14 +78,16 @@ export class DriveApiError extends Error {
 
 export function buildCloudSyncPayload(params: {
   stats: LocalStats;
+  stats3p?: LocalStats3p;
   volume: number;
   muted: boolean;
   tempo: MatchTempo;
   mode: GameMode;
   aiLevel: number;
+  playerCount?: 3 | 4;
   deviceLabel?: string;
 }): CloudSyncPayload {
-  return {
+  const payload: CloudSyncPayload = {
     version: 1,
     appName: 'yonma-3d',
     updatedAt: new Date().toISOString(),
@@ -104,17 +108,54 @@ export function buildCloudSyncPayload(params: {
       tempo: params.tempo === 'fast' ? 'fast' : 'normal',
       mode: params.mode === 'tonpuu' ? 'tonpuu' : 'hanchan',
       aiLevel: params.aiLevel === 1 || params.aiLevel === 3 ? params.aiLevel : 2,
+      ...(params.playerCount === 3 || params.playerCount === 4
+        ? { playerCount: params.playerCount }
+        : {}),
     },
   };
+  if (params.stats3p) {
+    payload.stats3p = {
+      games: Math.max(0, Math.floor(params.stats3p.games || 0)),
+      ranks: [
+        Math.max(0, Math.floor(params.stats3p.ranks?.[0] || 0)),
+        Math.max(0, Math.floor(params.stats3p.ranks?.[1] || 0)),
+        Math.max(0, Math.floor(params.stats3p.ranks?.[2] || 0)),
+      ],
+      bestScore: Number.isFinite(params.stats3p.bestScore) ? params.stats3p.bestScore : 35000,
+    };
+  }
+  return payload;
 }
 
 export function parseCloudSyncPayload(raw: unknown): CloudSyncPayload | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   const rawStats = obj.stats as Partial<LocalStats> | undefined;
+  const rawStats3p = obj.stats3p as Partial<LocalStats3p> | undefined;
   const rawPrefs = obj.prefs as Partial<CloudSyncPayload['prefs']> | undefined;
   if (!rawStats || typeof rawStats.games !== 'number' || !Array.isArray(rawStats.ranks) || rawStats.ranks.length !== 4) {
     return null;
+  }
+  let parsedStats3p: LocalStats3p | undefined;
+  if (
+    rawStats3p &&
+    typeof rawStats3p.games === 'number' &&
+    Number.isFinite(rawStats3p.games) &&
+    Array.isArray(rawStats3p.ranks) &&
+    rawStats3p.ranks.length === 3
+  ) {
+    parsedStats3p = {
+      games: Math.max(0, Math.floor(rawStats3p.games)),
+      ranks: [
+        Math.max(0, Math.floor(Number(rawStats3p.ranks[0]) || 0)),
+        Math.max(0, Math.floor(Number(rawStats3p.ranks[1]) || 0)),
+        Math.max(0, Math.floor(Number(rawStats3p.ranks[2]) || 0)),
+      ],
+      bestScore:
+        typeof rawStats3p.bestScore === 'number' && Number.isFinite(rawStats3p.bestScore)
+          ? rawStats3p.bestScore
+          : 35000,
+    };
   }
   return {
     version: 1,
@@ -133,6 +174,7 @@ export function parseCloudSyncPayload(raw: unknown): CloudSyncPayload | null {
         ? rawStats.bestScore
         : 25000,
     },
+    ...(parsedStats3p ? { stats3p: parsedStats3p } : {}),
     prefs: {
       volume:
         typeof rawPrefs?.volume === 'number' && Number.isFinite(rawPrefs.volume)
@@ -142,6 +184,9 @@ export function parseCloudSyncPayload(raw: unknown): CloudSyncPayload | null {
       tempo: rawPrefs?.tempo === 'fast' ? 'fast' : 'normal',
       mode: rawPrefs?.mode === 'tonpuu' ? 'tonpuu' : 'hanchan',
       aiLevel: rawPrefs?.aiLevel === 1 || rawPrefs?.aiLevel === 3 ? rawPrefs.aiLevel : 2,
+      ...(rawPrefs?.playerCount === 3 || rawPrefs?.playerCount === 4
+        ? { playerCount: rawPrefs.playerCount }
+        : {}),
     },
   };
 }

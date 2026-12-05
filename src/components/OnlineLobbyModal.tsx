@@ -27,6 +27,7 @@ const CPU_LEVEL_LABELS: Array<{ value: 1 | 2 | 3; label: string }> = [
 export interface OnlineEntryModalProps {
   initialRoomCode?: string;
   initialNickname?: string;
+  defaultPlayerCount?: 3 | 4;
   onlineAvailable: boolean | null;
   connectionStatus: WsConnectionStatus;
   errorMsg: string | null;
@@ -41,6 +42,7 @@ export interface OnlineEntryModalProps {
 export const OnlineEntryModal: React.FC<OnlineEntryModalProps> = ({
   initialRoomCode = '',
   initialNickname = '',
+  defaultPlayerCount = 4,
   onlineAvailable,
   connectionStatus,
   errorMsg,
@@ -53,6 +55,7 @@ export const OnlineEntryModal: React.FC<OnlineEntryModalProps> = ({
 }) => {
   const [tab, setTab] = useState<'create' | 'join'>(initialRoomCode ? 'join' : 'create');
   const [nickname, setNickname] = useState(initialNickname);
+  const [createPlayerCount, setCreatePlayerCount] = useState<3 | 4>(defaultPlayerCount);
   const [roomCode, setRoomCode] = useState(normalizeRoomCode(initialRoomCode));
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -82,7 +85,7 @@ export const OnlineEntryModal: React.FC<OnlineEntryModalProps> = ({
       onJoinRoom(code, trimmed);
     } else {
       setLocalError(null);
-      onCreateRoom(trimmed, {});
+      onCreateRoom(trimmed, { playerCount: createPlayerCount });
     }
   };
 
@@ -103,7 +106,7 @@ export const OnlineEntryModal: React.FC<OnlineEntryModalProps> = ({
     <ModalShell
       titleId="online-entry-title"
       title="フレンド対戦（プライベートルーム）"
-      subtitle="ログイン不要 · 合言葉または招待URLで2〜4人対戦（空き席はCPU補充）"
+      subtitle="ログイン不要 · 2〜4人対戦（四麻・三麻対応 / 空き席はCPU補充）"
       maxWidthClass="max-w-[480px]"
       headerAction={
         <button
@@ -193,6 +196,45 @@ export const OnlineEntryModal: React.FC<OnlineEntryModalProps> = ({
             />
           </div>
 
+          {/* Player Count Selector (Create Tab) */}
+          {tab === 'create' && (
+            <div className="space-y-1.5">
+              <span className="block text-xs text-[#cbbda0] tracking-wider">対局人数</span>
+              <div
+                className="grid grid-cols-2 gap-1 p-1 rounded-[4px] border border-white/12 bg-[#0d1512]"
+                role="group"
+                aria-label="ルームの対局人数"
+              >
+                {(
+                  [
+                    { value: 4, label: '四人麻雀', testId: 'online-create-players-4' },
+                    { value: 3, label: '三人麻雀', testId: 'online-create-players-3' },
+                  ] as Array<{ value: 3 | 4; label: string; testId: string }>
+                ).map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    data-testid={opt.testId}
+                    aria-pressed={createPlayerCount === opt.value}
+                    onClick={() => setCreatePlayerCount(opt.value)}
+                    className={`py-2 rounded-[3px] text-xs sm:text-sm font-semibold tracking-wider transition-colors cursor-pointer whitespace-nowrap ${
+                      createPlayerCount === opt.value
+                        ? 'bg-[#d9b25a] text-[#090e0c]'
+                        : 'text-[#d8d1c1] hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              {createPlayerCount === 3 && (
+                <p className="text-[11px] text-[#9ef3e0]/90 leading-relaxed">
+                  108牌・北抜きドラ・チーなし・35,000点持ち・ツモ損（雀魂・天鳳準拠）
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Room Code Input (Join Tab) */}
           {tab === 'join' && (
             <div className="space-y-1.5">
@@ -210,7 +252,7 @@ export const OnlineEntryModal: React.FC<OnlineEntryModalProps> = ({
                 onChange={(e) => setRoomCode(normalizeRoomCode(e.target.value))}
                 placeholder="例: K7M3P9"
                 autoComplete="off"
-                className="w-full px-3.5 py-2.5 rounded-[4px] bg-[#0e1814] border border-white/15 focus:border-[#d9b25a] focus:outline-none font-mono text-base tracking-[0.26em] uppercase text-[#f5dfa3] placeholder:text-[#7c857e] placeholder:tracking-normal"
+                className="w-full px-3.5 py-2.5 rounded-[4px] bg-[#0b1124] border border-white/15 focus:border-[#d9b25a] focus:outline-none font-score text-base tracking-[0.26em] uppercase text-[#f5dfa3] placeholder:text-[#7c857e] placeholder:tracking-normal"
               />
             </div>
           )}
@@ -326,28 +368,32 @@ export const OnlineWaitingRoom: React.FC<OnlineWaitingRoomProps> = ({
     }
   };
 
+  const seatCount = room.config.playerCount === 3 ? 3 : 4;
   const startLabel =
-    room.connectedHumans <= 1 ? 'CPU3人とテスト開始' : '対局開始';
+    room.connectedHumans <= 1 ? `CPU${seatCount - 1}人とテスト開始` : '対局開始';
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-6 bg-[#040806]/78 backdrop-blur-sm"
+      className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-6 bg-[#050814]/86"
       role="dialog"
       aria-modal="true"
       aria-labelledby="waiting-room-title"
     >
-      <div className="w-full max-w-[780px] max-h-[92vh] overflow-y-auto rounded-[5px] border border-[#d9b25a]/38 bg-[#090f0c]/95 text-[#efe9dc] shadow-[0_24px_64px_rgba(0,0,0,0.82)] p-5 sm:p-7">
+      <div className="w-full max-w-[780px] max-h-[92vh] overflow-y-auto rounded-[6px] mjs-panel-lacquer border border-[#d9b25a]/50 text-[#f3ecdc] shadow-[0_24px_64px_rgba(0,0,0,0.85)] p-5 sm:p-7">
         {/* Header Row */}
         <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-[#d9b25a]/20">
           <div>
             <h2
               id="waiting-room-title"
-              className="font-serif-jp text-xl sm:text-2xl font-bold tracking-[0.16em] text-[#f7f2e6]"
+              className="font-wa-title text-xl sm:text-2xl font-bold tracking-[0.16em] text-[#f7f2e6]"
             >
               プライベートルーム待機席
             </h2>
             <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-[#b7b1a1]">
-              <span>参加人数 {room.connectedHumans} / 4</span>
+              <span>
+                {seatCount === 3 ? '三人麻雀' : '四人麻雀'} · 参加人数 {room.connectedHumans} /{' '}
+                {seatCount}
+              </span>
               <span aria-hidden="true">·</span>
               <span>空き席はCPUが自動補充</span>
               {connectionStatus === 'reconnecting' && (
@@ -364,7 +410,7 @@ export const OnlineWaitingRoom: React.FC<OnlineWaitingRoomProps> = ({
               <span className="text-[11px] text-[#b7b1a1] tracking-wider">合言葉</span>
               <span
                 data-testid="room-code-display"
-                className="font-mono text-base sm:text-lg font-bold tracking-[0.22em] text-[#f5dfa3] tabular-nums"
+                className="font-score text-base sm:text-lg font-bold tracking-[0.22em] text-[#f5dfa3] tabular-nums"
               >
                 {room.roomCode}
               </span>
@@ -409,7 +455,7 @@ export const OnlineWaitingRoom: React.FC<OnlineWaitingRoomProps> = ({
         {/* Localhost Warning Notice */}
         {isLocalhostWarning && (
           <div className="mt-3 rounded-[3px] border border-amber-500/35 bg-amber-950/25 px-3.5 py-2 text-xs text-amber-200 leading-relaxed">
-            現在 <span className="font-mono">localhost</span> で開いているため、招待URLは他端末から接続できません。外部公開URLで開き直すか、環境変数 <span className="font-mono">PUBLIC_URL</span> を設定してください。
+            現在 <span className="font-score">localhost</span> で開いているため、招待URLは他端末から接続できません。外部公開URLで開き直すか、環境変数 <span className="font-score">PUBLIC_URL</span> を設定してください。
           </div>
         )}
 
@@ -419,12 +465,12 @@ export const OnlineWaitingRoom: React.FC<OnlineWaitingRoomProps> = ({
           </div>
         )}
 
-        {/* Main 2-Column Content: 4 Seats + Match Rules */}
+        {/* Main 2-Column Content: Seat Slots + Match Rules */}
         <div className="mt-5 grid grid-cols-1 md:grid-cols-12 gap-6 items-stretch">
-          {/* 4 Seat Slots */}
+          {/* Seat Slots */}
           <div className="md:col-span-7 space-y-2.5">
             <div className="text-xs text-[#cbbda0] tracking-wider mb-1">
-              着席メンバー（4席）
+              着席メンバー（{seatCount}席）
             </div>
             <div className="divide-y divide-white/10 rounded-[4px] border border-white/12 bg-[#0c1511]">
               {orderedSeats.map((s) => {
@@ -443,7 +489,7 @@ export const OnlineWaitingRoom: React.FC<OnlineWaitingRoomProps> = ({
                     className="px-4 py-3 flex items-center justify-between gap-3"
                   >
                     <div className="min-w-0 flex items-center gap-3">
-                      <span className="font-serif-jp text-xs text-[#d9b25a] tracking-wider shrink-0 w-9">
+                      <span className="font-wa-title text-xs text-[#d9b25a] tracking-wider shrink-0 w-9">
                         {WIND_SEAT_LABELS[s.absSeat]}
                       </span>
                       <div className="min-w-0">
@@ -478,6 +524,11 @@ export const OnlineWaitingRoom: React.FC<OnlineWaitingRoomProps> = ({
                 );
               })}
             </div>
+            {seatCount === 3 && (
+              <div className="rounded-[3px] border border-[#7de3cb]/30 bg-[#0e1f1c] px-3.5 py-2 text-[11px] text-[#b9f5e6] leading-relaxed">
+                三人麻雀ルール：108牌（2〜8萬なし）・北抜きドラ・チーなし・35,000点持ち・ツモ損
+              </div>
+            )}
           </div>
 
           {/* Room Rule Controls */}
@@ -487,6 +538,39 @@ export const OnlineWaitingRoom: React.FC<OnlineWaitingRoomProps> = ({
                 <span className="text-xs text-[#cbbda0] tracking-wider">対局ルール設定</span>
                 {!room.isHost && (
                   <span className="text-[11px] text-[#8c958f]">ホストが設定</span>
+                )}
+              </div>
+
+              {/* Player Count (4p / 3p) */}
+              <div className="space-y-1.5">
+                <span className="block text-[11px] text-[#b7b1a1]">対局人数</span>
+                <div className="grid grid-cols-2 gap-1 p-0.5 rounded-[3px] border border-white/12 bg-[#09110e]">
+                  {([4, 3] as const).map((cnt) => {
+                    const blockedByFourHumans = cnt === 3 && room.connectedHumans >= 4;
+                    const disabled = !room.isHost || blockedByFourHumans;
+                    return (
+                      <button
+                        key={cnt}
+                        type="button"
+                        data-testid={`lobby-players-${cnt}`}
+                        disabled={disabled}
+                        aria-pressed={seatCount === cnt}
+                        onClick={() => onUpdateConfig({ playerCount: cnt })}
+                        className={`py-1.5 rounded-[2px] text-xs font-medium transition-colors whitespace-nowrap ${
+                          seatCount === cnt
+                            ? 'bg-[#d9b25a] text-[#090e0c] font-bold'
+                            : 'text-[#d8d1c1] hover:text-white'
+                        } ${disabled ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer'}`}
+                      >
+                        {cnt === 4 ? '四人麻雀' : '三人麻雀'}
+                      </button>
+                    );
+                  })}
+                </div>
+                {room.isHost && room.connectedHumans >= 4 && (
+                  <p className="text-[10px] text-amber-300/90">
+                    4人参加中のため三人麻雀へ変更できません
+                  </p>
                 )}
               </div>
 
@@ -549,7 +633,7 @@ export const OnlineWaitingRoom: React.FC<OnlineWaitingRoomProps> = ({
                       disabled={!room.isHost}
                       aria-pressed={room.config.turnTimerSec === sec}
                       onClick={() => onUpdateConfig({ turnTimerSec: sec })}
-                      className={`py-1.5 rounded-[2px] font-mono text-xs tabular-nums transition-colors whitespace-nowrap ${
+                      className={`py-1.5 rounded-[2px] font-score text-xs tabular-nums transition-colors whitespace-nowrap ${
                         room.config.turnTimerSec === sec
                           ? 'bg-[#d9b25a] text-[#090e0c] font-bold'
                           : 'text-[#d8d1c1] hover:text-white'
@@ -604,7 +688,7 @@ export const OnlineWaitingRoom: React.FC<OnlineWaitingRoomProps> = ({
                 type="button"
                 disabled={!room.canStart}
                 onClick={onStartMatch}
-                className="px-8 py-2.5 rounded-[3px] font-serif-jp text-sm sm:text-base font-bold tracking-[0.18em] bg-gradient-to-b from-[#e4c16f] to-[#c99e44] text-[#090e0c] hover:from-[#edd086] hover:to-[#d4aa50] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+                className="px-8 py-2.5 rounded-[3px] font-wa-title text-sm sm:text-base font-bold tracking-[0.18em] bg-gradient-to-b from-[#e4c16f] to-[#c99e44] text-[#141008] hover:from-[#edd086] hover:to-[#d4aa50] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
               >
                 {startLabel}
               </button>
@@ -636,7 +720,7 @@ export const RecoveryApprovalBanner: React.FC<{
   const req = requests[0];
   return (
     <div
-      className="fixed top-14 left-1/2 -translate-x-1/2 z-50 w-[min(92vw,440px)] rounded-[4px] border border-[#d9b25a]/65 bg-[#0c1410]/96 backdrop-blur-md px-4 py-3 shadow-[0_14px_40px_rgba(0,0,0,0.75)]"
+      className="fixed top-14 left-1/2 -translate-x-1/2 z-50 w-[min(92vw,440px)] rounded-[5px] mjs-panel-lacquer border border-[#d9b25a]/65 px-4 py-3 shadow-[0_14px_40px_rgba(0,0,0,0.82)]"
       role="alertdialog"
       aria-label="席復帰の承認確認"
     >

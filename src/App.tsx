@@ -5,6 +5,7 @@ import {
   M_LEAGUE_RULES,
   RoundResult,
   SANMA_RULES,
+  STANDARD_DAN_RULES,
   Tile,
   calcShanten,
   createGameState,
@@ -33,9 +34,11 @@ import {
   recommendDiscard,
 } from './mahjong/advisor';
 import {
+  FourPlayerRulePreset,
   GameEngine,
   HumanPromptPayload,
   LocalStats,
+  LocalStats3p,
   MatchTempo,
   RenderExtra,
   VisualEvent,
@@ -43,9 +46,11 @@ import {
   getTempoDelayMs,
   loadPrefs,
   loadStats,
-  recordGameStats,
+  loadStats3p,
+  recordGameStatsForState,
   savePrefs,
   saveStats,
+  saveStats3p,
 } from './mahjong/runtime';
 import type { User } from 'firebase/auth';
 import {
@@ -250,10 +255,13 @@ export default function App() {
   const [screen, setScreen] = useState<AppScreenState>('title');
   const screenRef = useRef<AppScreenState>('title');
 
+  const initialPrefs = useRef(loadPrefs());
   const [mode, setMode] = useState<GameMode>('hanchan');
   const [playerCount, setPlayerCount] = useState<3 | 4>(() => {
     const p = new URLSearchParams(window.location.search).get('players');
-    return p === '3' ? 3 : 4;
+    if (p === '3') return 3;
+    if (p === '4') return 4;
+    return initialPrefs.current.playerCount === 3 ? 3 : 4;
   });
   const [aiLevel, setAiLevel] = useState<number>(2);
   const modeRef = useRef<GameMode>('hanchan');
@@ -333,14 +341,26 @@ export default function App() {
     totalUkeireLoss: 0,
   });
   const [stats, setStats] = useState<LocalStats>(() => loadStats());
+  const [stats3p, setStats3p] = useState<LocalStats3p>(() => loadStats3p());
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('standard');
   const [handSafeBottomPx, setHandSafeBottomPx] = useState<number>(148);
 
-  const initialPrefs = useRef(loadPrefs());
   const [volume, setVolume] = useState<number>(initialPrefs.current.volume);
   const [muted, setMuted] = useState<boolean>(initialPrefs.current.muted);
   const [tempo, setTempo] = useState<MatchTempo>(initialPrefs.current.tempo);
   const tempoRef = useRef<MatchTempo>(initialPrefs.current.tempo);
+  const [rulePreset, setRulePreset] = useState<FourPlayerRulePreset>(
+    initialPrefs.current.rulePreset ?? 'mleague',
+  );
+  const rulePresetRef = useRef<FourPlayerRulePreset>(
+    initialPrefs.current.rulePreset ?? 'mleague',
+  );
+
+  const handleChangeRulePreset = useCallback((next: FourPlayerRulePreset) => {
+    setRulePreset(next);
+    rulePresetRef.current = next;
+    savePrefs({ rulePreset: next });
+  }, []);
 
   // Standard matches start clean (Assist OFF by default); Practice matches enable Assist ON
   const [assistEnabled, setAssistEnabled] = useState(false);
@@ -475,7 +495,7 @@ export default function App() {
   useEffect(() => {
     tempoRef.current = tempo;
     audio.setVolume(volume);
-    audio.setMuted(muted);
+    audio.setMuted(muted, true);
   }, [volume, muted, tempo]);
 
   // Push current human hand interaction state to the 3D scene
@@ -517,7 +537,12 @@ export default function App() {
             actionType: action.type,
             tileUid: action.tile.uid,
           };
-        } else if (action.type === 'tsumo' || action.type === 'kyushu' || action.type === 'pass') {
+        } else if (
+          action.type === 'tsumo' ||
+          action.type === 'kyushu' ||
+          action.type === 'kita' ||
+          action.type === 'pass'
+        ) {
           payload = {
             promptSeq: meta.promptSeq,
             actionType: action.type,
@@ -1021,11 +1046,13 @@ export default function App() {
         document.activeElement.blur();
       }
 
+      const baseFourPlayerRules =
+        rulePresetRef.current === 'standard_dan' ? STANDARD_DAN_RULES : M_LEAGUE_RULES;
       const st = createGameState({
         rules:
           runPlayers === 3
             ? { ...SANMA_RULES, mode: runMode }
-            : { ...M_LEAGUE_RULES, mode: runMode },
+            : { ...baseFourPlayerRules, mode: runMode },
         aiLevel: runAiLevel,
         names:
           runPlayers === 3
@@ -1154,8 +1181,9 @@ export default function App() {
         },
         onGameEnd: (curState: GameState) => {
           if (!isPracticeMatchRef.current) {
-            const updated = recordGameStats(curState);
-            setStats(updated);
+            const { stats4p, stats3p: next3p } = recordGameStatsForState(curState);
+            setStats(stats4p);
+            setStats3p(next3p);
           }
           setScreen('gameover');
           screenRef.current = 'gameover';
@@ -1688,10 +1716,15 @@ export default function App() {
     (payload: CloudSyncPayload) => {
       saveStats(payload.stats);
       setStats(payload.stats);
+      if (payload.stats3p) {
+        saveStats3p(payload.stats3p);
+        setStats3p(payload.stats3p);
+      }
 
       const nextVol = payload.prefs.volume;
       const nextMuted = payload.prefs.muted;
       const nextTempo = payload.prefs.tempo;
+      const nextPlayerCount = payload.prefs.playerCount;
 
       audio.setVolume(nextVol);
       audio.setMuted(nextMuted);
@@ -1703,9 +1736,18 @@ export default function App() {
       engineRef.current?.setTempo(nextTempo);
       sceneRef.current?.setTempo(nextTempo);
 
-      savePrefs({ volume: nextVol, muted: nextMuted, tempo: nextTempo });
+      savePrefs({
+        volume: nextVol,
+        muted: nextMuted,
+        tempo: nextTempo,
+        ...(nextPlayerCount ? { playerCount: nextPlayerCount } : {}),
+      });
       setMode(payload.prefs.mode);
       setAiLevel(payload.prefs.aiLevel);
+      if (nextPlayerCount) {
+        setPlayerCount(nextPlayerCount);
+        playerCountRef.current = nextPlayerCount;
+      }
     },
     [],
   );
@@ -2045,6 +2087,17 @@ export default function App() {
       className="relative w-screen h-screen overflow-hidden bg-[#040707]"
       data-screen={screen}
       data-player-count={curState ? curState.players.length : playerCount}
+      data-rule-preset={
+        curState
+          ? curState.players.length === 3
+            ? 'sanma'
+            : curState.rules.tobi
+              ? 'standard_dan'
+              : 'mleague'
+          : playerCount === 3
+            ? 'sanma'
+            : rulePreset
+      }
       data-online={isOnlineMatch ? '1' : '0'}
       data-room-code={onlineRoom?.roomCode ?? ''}
       data-turn={curState ? curState.turn : -1}
@@ -2063,8 +2116,8 @@ export default function App() {
 
       {/* Graceful WebGL fallback notice if unavailable */}
       {webglError && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center p-6 bg-[#091913]/95 text-center">
-          <div className="max-w-md rounded-lg border border-[#d4a94f]/40 bg-[#0e241c] p-6">
+        <div className="fixed inset-0 z-40 flex items-center justify-center p-6 bg-[#060913]/95 text-center">
+          <div className="max-w-md rounded-[6px] border border-[#d4a94f]/45 bg-[#10182a] p-6">
             <h1 className="text-lg font-bold text-white mb-2">WebGL を初期化できませんでした</h1>
             <p className="text-xs text-slate-300">
               3D麻雀卓の表示にはWebGL対応ブラウザが必要です（詳細: {webglError}）。
@@ -2078,20 +2131,26 @@ export default function App() {
         <TitleOverlay
           mode={mode}
           playerCount={playerCount}
+          rulePreset={rulePreset}
           aiLevel={aiLevel}
           stats={stats}
+          stats3p={stats3p}
           onChangeMode={setMode}
+          onChangeRulePreset={handleChangeRulePreset}
           onChangePlayerCount={(nextCount) => {
             setPlayerCount(nextCount);
             playerCountRef.current = nextCount;
+            savePrefs({ playerCount: nextCount });
             // Live-update the 3D title preview table so switching 4p/3p visually updates the table
             if (screenRef.current === 'title' && sceneRef.current) {
+              const baseFour =
+                rulePresetRef.current === 'standard_dan' ? STANDARD_DAN_RULES : M_LEAGUE_RULES;
               const preview = createGameState({
                 seed: 20261124,
                 rules:
                   nextCount === 3
                     ? { ...SANMA_RULES, mode: modeRef.current }
-                    : { ...M_LEAGUE_RULES, mode: modeRef.current },
+                    : { ...baseFour, mode: modeRef.current },
                 names:
                   nextCount === 3
                     ? ['あなた', 'CPU 南', 'CPU 西']
@@ -2211,6 +2270,7 @@ export default function App() {
       {onlineEntryOpen && !onlineRoom && (
         <OnlineEntryModal
           initialRoomCode={initialInviteCode}
+          defaultPlayerCount={playerCount}
           onlineAvailable={onlineAvailable}
           connectionStatus={onlineStatus}
           errorMsg={onlineError?.message ?? null}
@@ -2221,6 +2281,7 @@ export default function App() {
             setRecoveryPendingMsg(null);
             onlineAdapterRef.current?.createRoom(nickname, {
               mode,
+              playerCount,
               cpuLevel: (aiLevel === 1 || aiLevel === 3 ? aiLevel : 2) as 1 | 2 | 3,
               ...cfg,
             });
@@ -2326,6 +2387,7 @@ export default function App() {
         <PauseModal
           mode={mode}
           playerCount={playerCount}
+          rulePreset={rulePreset}
           aiLevel={aiLevel}
           tempo={tempo}
           volume={volume}
@@ -2335,7 +2397,12 @@ export default function App() {
           isOnline={isOnlineMatch}
           onLeaveOnline={handleLeaveOnlineRoom}
           onChangeMode={setMode}
-          onChangePlayerCount={setPlayerCount}
+          onChangePlayerCount={(nextCount) => {
+            setPlayerCount(nextCount);
+            playerCountRef.current = nextCount;
+            savePrefs({ playerCount: nextCount });
+          }}
+          onChangeRulePreset={handleChangeRulePreset}
           onChangeAiLevel={setAiLevel}
           onChangeTempo={handleChangeTempo}
           onChangeVolume={handleChangeVolume}
@@ -2355,7 +2422,16 @@ export default function App() {
       {showStats && (
         <StatsModal
           stats={stats}
+          stats3p={stats3p}
+          initialPlayerCount={
+            screen === 'playing' || screen === 'paused' || screen === 'gameover'
+              ? curState?.players.length === 3
+                ? 3
+                : 4
+              : playerCount
+          }
           onReset={setStats}
+          onReset3p={setStats3p}
           onOpenDriveSync={() => {
             setShowStats(false);
             setShowDriveSync(true);
@@ -2365,7 +2441,18 @@ export default function App() {
       )}
 
       {/* Rules & Yaku Guide Modal */}
-      {showRules && <RulesModal onClose={() => setShowRules(false)} />}
+      {showRules && (
+        <RulesModal
+          initialPlayerCount={
+            screen === 'playing' || screen === 'paused' || screen === 'gameover'
+              ? curState?.players.length === 3
+                ? 3
+                : 4
+              : playerCount
+          }
+          onClose={() => setShowRules(false)}
+        />
+      )}
 
       {/* Practice Mode Hub Modal (Nanikiru Drill + Practice Match) */}
       {showPractice && (
@@ -2387,6 +2474,8 @@ export default function App() {
           needsAuth={driveNeedsAuth}
           isSigningIn={driveSigningIn}
           stats={stats}
+          stats3p={stats3p}
+          playerCount={playerCount}
           volume={volume}
           muted={muted}
           tempo={tempo}
